@@ -158,6 +158,10 @@ def _windows_server(endpoint, handle, stop):
                             win32file.CancelIoEx(pipe, write)
                             raise TimeoutError('Tiempo RPC agotado')
                         win32file.GetOverlappedResult(pipe, write, False)
+                        try:
+                            win32file.FlushFileBuffers(pipe)
+                        except OSError:
+                            pass
                         break
             except (OSError, ValueError, TimeoutError, PermissionError):
                 pass

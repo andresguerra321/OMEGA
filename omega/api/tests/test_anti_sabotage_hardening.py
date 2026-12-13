@@ -252,12 +252,23 @@ const crypto = await import('node:crypto');
 const rpc = (msg) => new Promise((resolve, reject) => {
   const s = net.connect(process.argv[1]);
   let buf = '';
-  s.once('error', reject);
+  let settled = false;
+  s.on('error', (err) => {
+    if (!settled) {
+      settled = true;
+      reject(err);
+    }
+  });
   s.once('connect', () => s.write(JSON.stringify(msg) + '\\n'));
   s.on('data', (c) => {
     buf += c.toString('utf8');
     const nl = buf.indexOf('\\n');
-    if (nl !== -1) { s.end(); resolve(JSON.parse(buf.slice(0, nl))); }
+    if (nl !== -1 && !settled) {
+      settled = true;
+      const parsed = JSON.parse(buf.slice(0, nl));
+      s.destroy();
+      resolve(parsed);
+    }
   });
 });
 let healthResp;
@@ -269,7 +280,7 @@ for (let i = 0; i < 30; i++) {
     const stamp = String(Math.floor(Date.now() / 1000));
     const nonce = crypto.randomBytes(16).toString('hex');
     const bodyHash = crypto.createHash('sha256').update('').digest('hex');
-    const message = ['request', 'GET', '/api/health', stamp, nonce, bodyHash].join('\\n');
+    const message = ['request', 'GET', '/api/health', stamp, nonce, bodyHash, '', ''].join('\\n');
     const sig = crypto.createHmac('sha256', Buffer.from(bootstrap.secret, 'hex')).update(message).digest('hex');
     healthResp = await rpc({ method: 'GET', target: '/api/health',
       headers: { 'x-omega-time': stamp, 'x-omega-nonce': nonce, 'x-omega-signature': sig }, body: '' });

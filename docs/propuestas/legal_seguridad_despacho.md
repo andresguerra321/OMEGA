@@ -1,6 +1,6 @@
-# Propuesta [PAUSA — Q12]: Seguridad del Despacho (Verificación Efímera de Adjuntos y Enlaces)
+# Propuesta [APROBADA — Q12]: Seguridad del Despacho (Verificación Efímera de Adjuntos y Enlaces)
 
-> **Estado:** Propuesta de diseño (NO implementada; requiere aprobación antes de habilitar el módulo `seguridad_despacho` en `LEGAL`).
+> **Estado:** Aprobada el 13 de diciembre de 2026 para implementación en `L2` (`v2.4.0`) bajo el guard de perfil `LEGAL` y la bandera de módulo `seguridad_despacho` (nombre en interfaz: **«Seguridad del Despacho»**).
 
 ## 1. Objetivo
 Ofrecer a los abogados del despacho una utilidad directa para **verificar un enlace sospechoso o un adjunto recibido por correo** (phishing, facturas falsas, PDFs con JavaScript/Launch o macros Office) **sin guardar el archivo ni el enlace en ningún expediente** y reutilizando los motores ya existentes en OMEGA (`LinkVerifierPanel`, `PdfSecuritySanitizer`, `OfficeImageExtractor` y worker `omega/api`).
