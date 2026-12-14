@@ -3,10 +3,13 @@ package com.omega.platform.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.mock.web.MockMultipartFile;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -459,14 +462,23 @@ class LegalCaseSheetAndConflictIntegrationTest {
         }
 
         // Uniformidad sin enumeración entre nombres inexistentes y nombres existentes en otro tenant
-        String bodyOtherTenantName = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Óscar Exclusivo")
+        JsonNode otherTenantJson = objectMapper.readTree(mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Óscar Exclusivo")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String bodyRandomAbsentName = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Inexistente Sintético")
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        JsonNode randomAbsentJson = objectMapper.readTree(mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Inexistente Sintético")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
-                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        assertThat(bodyOtherTenantName).isEqualTo(bodyRandomAbsentName)
-                .isEqualTo("{\"totalMatches\":0,\"restrictedMatches\":0,\"matches\":[]}");
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertThat(otherTenantJson.path("totalMatches").asInt()).isEqualTo(0);
+        assertThat(otherTenantJson.path("restrictedMatches").asInt()).isEqualTo(0);
+        assertThat(otherTenantJson.path("matches")).isEmpty();
+        assertThat(otherTenantJson.path("ethicalWallApplied").asBoolean()).isEqualTo(randomAbsentJson.path("ethicalWallApplied").asBoolean());
+        assertThat(randomAbsentJson.path("totalMatches").asInt()).isEqualTo(0);
+        assertThat(randomAbsentJson.path("restrictedMatches").asInt()).isEqualTo(0);
+        assertThat(randomAbsentJson.path("matches")).isEmpty();
+        assertThat(otherTenantJson.path("certificateId").asText()).isNotBlank();
+        assertThat(randomAbsentJson.path("certificateId").asText()).isNotBlank();
+        assertThat(otherTenantJson.path("certificateSha256").asText()).hasSize(64);
+        assertThat(randomAbsentJson.path("certificateSha256").asText()).hasSize(64);
 
         createUser(admin, "cliente@" + slug + ".invalid", "CLIENT");
         String clientToken = login(slug, "cliente@" + slug + ".invalid");
@@ -489,32 +501,58 @@ class LegalCaseSheetAndConflictIntegrationTest {
     }
 
     static Stream<Arguments> nonLegalProfilesAndAllLegalRoutes() {
+        String sampleUuid = "00000000-0000-0000-0000-000000000001";
         List<Arguments> args = new ArrayList<>();
         for (String profile : List.of("GENERAL", "DEVELOPER")) {
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts?name=prueba", null));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/settings", null));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/certificates", null));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/certificates/" + sampleUuid + "/download", null));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/quotas", null));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/admin/documents/issues", null));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/document-ai/policy", null));
             args.add(Arguments.of(profile, "POST", "/api/v1/legal/document-ai/consent", "{\"fingerprint\":\"" + "a".repeat(64) + "\"}"));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/expedientes/" + sampleUuid + "/security-summary", null));
+            args.add(Arguments.of(profile, "MULTIPART", "/api/v1/legal/desk-security/inspect-file", null));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/expedientes/" + sampleUuid + "/parties", null));
+            args.add(Arguments.of(profile, "DELETE", "/api/v1/legal/expedientes/" + sampleUuid + "/parties/" + sampleUuid, null));
+            args.add(Arguments.of(profile, "GET", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix", null));
+            args.add(Arguments.of(profile, "POST", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix/facts", "{\"title\":\"Hecho prueba\"}"));
+            args.add(Arguments.of(profile, "PUT", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix/facts/" + sampleUuid, "{\"title\":\"Hecho prueba\",\"version\":0}"));
+            args.add(Arguments.of(profile, "POST", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix/evidence", "{\"label\":\"Prueba\",\"kind\":\"DOCUMENTO\"}"));
+            args.add(Arguments.of(profile, "POST", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix/links", "{\"factId\":\"" + sampleUuid + "\",\"evidenceId\":\"" + sampleUuid + "\"}"));
+            args.add(Arguments.of(profile, "DELETE", "/api/v1/legal/expedientes/" + sampleUuid + "/matrix/links/" + sampleUuid + "/" + sampleUuid, null));
         }
         return args.stream();
     }
 
+    private static final Map<String, String> nonLegalGuardTokens = new java.util.concurrent.ConcurrentHashMap<>();
+
     @ParameterizedTest(name = "{0} bloqueado en {1} {2}")
     @MethodSource("nonLegalProfilesAndAllLegalRoutes")
     void legalRoutesRejectGeneralAndDeveloperWorkspaces(String profile, String method, String uri, String jsonBody) throws Exception {
-        String slug = "legal-guard-" + profile.toLowerCase() + "-" + UUID.randomUUID().toString().substring(0, 6);
-        MvcResult res = mockMvc.perform(post("/api/v1/auth/tenants/register").with(csrf())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"tenantSlug\":\"" + slug + "\",\"tenantName\":\"Espacio " + slug + "\","
-                                + "\"adminEmail\":\"admin@" + slug + ".invalid\",\"adminPassword\":\"OmegaLegal!2026\","
-                                + "\"adminFullName\":\"Admin\",\"profile\":\"" + profile + "\"}"))
-                .andExpect(status().isCreated()).andReturn();
-        String token = objectMapper.readTree(res.getResponse().getContentAsString()).path("accessToken").asText();
+        String token = nonLegalGuardTokens.get(profile);
+        if (token == null) {
+            String slug = "legal-guard-" + profile.toLowerCase() + "-" + UUID.randomUUID().toString().substring(0, 6);
+            MvcResult res = mockMvc.perform(post("/api/v1/auth/tenants/register").with(csrf())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"tenantSlug\":\"" + slug + "\",\"tenantName\":\"Espacio " + slug + "\","
+                                    + "\"adminEmail\":\"admin@" + slug + ".invalid\",\"adminPassword\":\"OmegaLegal!2026\","
+                                    + "\"adminFullName\":\"Admin\",\"profile\":\"" + profile + "\"}"))
+                    .andExpect(status().isCreated()).andReturn();
+            token = objectMapper.readTree(res.getResponse().getContentAsString()).path("accessToken").asText();
+            nonLegalGuardTokens.put(profile, token);
+        }
 
-        var request = "POST".equals(method)
-                ? post(uri).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(jsonBody)
-                : get(uri);
+        var request = switch (method) {
+            case "POST" -> post(uri).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(jsonBody);
+            case "PUT" -> put(uri).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(jsonBody);
+            case "DELETE" -> delete(uri).with(csrf());
+            case "MULTIPART" -> multipart(uri)
+                    .file(new MockMultipartFile("file", "prueba.pdf", "application/pdf", "%PDF-1.4\n%%EOF".getBytes(StandardCharsets.UTF_8)))
+                    .with(csrf());
+            default -> get(uri);
+        };
         mockMvc.perform(request.header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
                 .andExpect(status().isForbidden());
     }
@@ -527,10 +565,23 @@ class LegalCaseSheetAndConflictIntegrationTest {
                 .collect(Collectors.toSet());
         Set<String> testedPaths = Set.of(
                 "/api/v1/legal/conflicts",
+                "/api/v1/legal/conflicts/settings",
+                "/api/v1/legal/conflicts/certificates",
+                "/api/v1/legal/conflicts/certificates/{certificateId}/download",
                 "/api/v1/legal/quotas",
                 "/api/v1/legal/admin/documents/issues",
                 "/api/v1/legal/document-ai/policy",
-                "/api/v1/legal/document-ai/consent"
+                "/api/v1/legal/document-ai/consent",
+                "/api/v1/legal/expedientes/{id}/security-summary",
+                "/api/v1/legal/desk-security/inspect-file",
+                "/api/v1/legal/expedientes/{expedienteId}/parties",
+                "/api/v1/legal/expedientes/{expedienteId}/parties/{partyId}",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix/facts",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix/facts/{factId}",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix/evidence",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix/links",
+                "/api/v1/legal/expedientes/{expedienteId}/matrix/links/{factId}/{evidenceId}"
         );
         assertThat(registeredPaths).isEqualTo(testedPaths);
     }
