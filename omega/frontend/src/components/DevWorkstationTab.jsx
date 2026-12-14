@@ -48,6 +48,13 @@ const PROJECT_CHECK_LABELS = Object.freeze({
   'DEV-WS-02': 'Credenciales locales (.npmrc / .pypirc / nube)',
 });
 
+const WINDOWS_CONTROL_LABELS = Object.freeze({
+  defender_realtime: 'Defender en tiempo real',
+  defender_tamper_protected: 'Protección contra alteraciones',
+  firewall_enabled: 'Firewall en todos los perfiles',
+  uac_enabled: 'Control de cuentas de usuario',
+});
+
 function StatusPill({ status, severity }) {
   if (status === 'UNVERIFIED') {
     return <span className="font-mono text-[11px] text-zinc-500">Sin archivos</span>;
@@ -406,6 +413,21 @@ export function DevWorkstationTab({
                     {nativeReport.posture?.warningsCount ?? 0} alertas de credenciales
                   </span>
                 </div>
+                {nativeReport.snapshot?.platform === 'win32' && (
+                  <dl className="mt-3 divide-y divide-white/[0.06] text-xs">
+                    {Object.entries(WINDOWS_CONTROL_LABELS).map(([key, label]) => {
+                      const value = nativeReport.snapshot.host?.[key];
+                      return (
+                        <div key={key} className="flex items-center justify-between gap-3 py-2">
+                          <dt className="text-white/75">{label}</dt>
+                          <dd className={value === false ? 'text-amber-400' : 'text-white/60'}>
+                            {value === true ? 'Activo' : value === false ? 'Desactivado' : 'Sin verificar'}
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                )}
               </div>
             )}
           </section>

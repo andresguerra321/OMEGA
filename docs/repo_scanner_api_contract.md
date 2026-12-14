@@ -1,6 +1,6 @@
-# Contrato de API — Repo Scanner (Fase 0 · Solo definición)
+# Contrato de API — Repo Scanner («Seguridad de Código» · v2.3.0)
 
-> **Estado:** Contrato definido en Fase 0. **No implementado todavía** en `omega/api/main.py`.
+> **Estado:** Implementado en `omega/api/main.py`, `omega/api/repo_scanner.py`, `omega/api/cicd_docker_scanner.py` y `omega/api/owasp_rules.py`. Soporta archivos comprimidos (`.zip`, `.tar`, `.tgz`, `.tar.gz`) y carga directa de manifiestos, workflows YAML, `Dockerfile` y configuraciones de agentes de IA.
 
 ## Seguridad y Autenticación
 
@@ -79,3 +79,7 @@ Consulta el estado y los hallazgos de un escaneo efímero en memoria.
 - `404 Not Found`: `scan_id` inexistente o purgado por expiración (zero-retention).
 - `413 Payload Too Large`: archivo excede `max_bytes` o `max_files` en `archive_safety.py`.
 - `429 Too Many Requests`: límite de tasa excedido por tenant.
+
+## `POST /api/repo/pr-delta`
+
+Ruta interna del worker con la misma autenticación que el escaneo de repositorios. Recibe los campos multipart `base_file` y `head_file` de hasta 50 MiB por snapshot y el campo opcional `offline`. Devuelve `added`, `updated`, `removed`, `counts`, `findings`, `score`, `score_breakdown`, `summary` y `limitations`. Las filas modificadas incluyen `previous_version` y `version`. No se genera un `scan_id`.

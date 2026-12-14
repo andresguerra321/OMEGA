@@ -1,0 +1,11 @@
+# Copia este hook a .pre-commit-config.yaml del checkout de OMEGA.
+repos:
+  - repo: local
+    hooks:
+      - id: omega-repo-scan
+        name: OMEGA · Revisión estática del repositorio
+        entry: python omega/cli/omega_cli.py scan . --offline --fail-on HIGH
+        language: python
+        language_version: python3.12
+        additional_dependencies: [pydantic==2.14.3, jsonschema==4.26.0, PyYAML==6.0.3, tldextract==5.4.0]
+        pass_filenames: false

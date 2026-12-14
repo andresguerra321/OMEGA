@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from agent_guard_scanner import AGENT_RULE_METADATA
+from cicd_docker_scanner import CICD_DOCKER_RULE_METADATA
+from owasp_rules import OWASP_RULE_METADATA
+
 SARIF_SCHEMA_URL = (
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"
 )
@@ -217,10 +221,39 @@ def scan_status_to_sarif(
         uri, line_num = normalize_sarif_location(_read_attr(finding, "location", "repository-root"))
 
         if rule_id not in rules_by_id and len(rules_by_id) < MAX_RULES_PER_RUN:
+            meta = (
+                OWASP_RULE_METADATA.get(rule_id)
+                or CICD_DOCKER_RULE_METADATA.get(rule_id)
+                or AGENT_RULE_METADATA.get(rule_id)
+                or {}
+            )
+            short_title = meta.get("title") or f"OMEGA Supply-Chain / Static Signal ({rule_id})"
+            tags = ["security", "omega"]
+            if rule_id.startswith("GHA-"):
+                tags.extend(["ci-cd", "github-actions", "supply-chain"])
+            elif rule_id.startswith("DOCKER-"):
+                tags.extend(["container", "dockerfile", "hardening"])
+            elif rule_id.startswith("AGENT-"):
+                tags.extend(["ai-agent", "mcp", "prompt-security"])
+            elif rule_id.startswith("OWASP-"):
+                tags.append("owasp-top-10")
+            else:
+                tags.append("supply-chain")
+            cwe_val = str(meta.get("cwe") or "").strip().lower()
+            if cwe_val.startswith("cwe-"):
+                tags.append(f"external/cwe/{cwe_val}")
+
+            rule_props: dict[str, Any] = {
+                "tags": tags,
+                "security-severity": SEVERITY_TO_SECURITY_SCORE[severity],
+            }
+            if meta.get("category"):
+                rule_props["owasp-category"] = meta["category"]
+
             rules_by_id[rule_id] = {
                 "id": rule_id,
                 "name": rule_id,
-                "shortDescription": {"text": f"OMEGA Supply-Chain / Static Signal ({rule_id})"},
+                "shortDescription": {"text": sanitize_untrusted_text(short_title, max_len=240)},
                 "fullDescription": {"text": explanation or f"Detección estática para la regla {rule_id}."},
                 "help": {
                     "text": (
@@ -229,10 +262,7 @@ def scan_status_to_sarif(
                     )
                 },
                 "defaultConfiguration": {"level": SEVERITY_TO_SARIF_LEVEL[severity]},
-                "properties": {
-                    "tags": ["security", "supply-chain", "omega"],
-                    "security-severity": SEVERITY_TO_SECURITY_SCORE[severity],
-                },
+                "properties": rule_props,
             }
 
         physical_location: dict[str, Any] = {

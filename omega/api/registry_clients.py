@@ -23,6 +23,9 @@ MAX_REGISTRY_JSON_BYTES = 2 * 1024 * 1024
 # C-10: Validación estricta de nombres de paquete npm y PyPI (prohíbe .., backslashes y caracteres de control)
 NPM_PACKAGE_NAME_RE = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]{0,99}/)?[a-z0-9][a-z0-9._-]{0,213}$")
 PYPI_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?$")
+SUSPICIOUS_INSTALL_SCRIPT_RE = re.compile(
+    r"(?i)(curl\s+[^|\n]+\|\s*(ba)?sh|wget\s+[^|\n]+\|\s*(ba)?sh|powershell\s+-enc|eval\s*\(|base64\s+-d|nc\s+-e|node\s+-e\b)"
+)
 
 
 def validate_package_name(ecosystem: str, name: str) -> str | None:
@@ -54,6 +57,10 @@ class PackageMetadata:
     maintainer_changed_recently: bool = False
     repository_url: str | None = None
     has_install_scripts: bool = False
+    suspicious_install_script: bool = False
+    declared_license: str | None = None
+    attestations_declared: bool | None = None
+    release_version: str | None = None
 
 
 class RegistryMetadataClient:
@@ -68,15 +75,15 @@ class RegistryMetadataClient:
         self._fetcher = fetcher or _http_get_json
         self._cache_ttl = max(1.0, float(cache_ttl_seconds))
         self._timeout = max(0.5, float(timeout_seconds))
-        self._cache: dict[tuple[str, str], tuple[float, PackageMetadata | None]] = {}
+        self._cache: dict[tuple[str, str, str], tuple[float, PackageMetadata | None]] = {}
 
-    def get_package_metadata(self, ecosystem: str, name: str) -> PackageMetadata | None:
+    def get_package_metadata(self, ecosystem: str, name: str, version: str = "") -> PackageMetadata | None:
         eco = ecosystem.strip().lower()
         pkg = validate_package_name(eco, name)
         if not pkg or eco not in ("npm", "pypi"):
             return None
 
-        key = (eco, pkg.lower())
+        key = (eco, pkg.lower(), version if eco == "npm" else "")
         now = time.monotonic()
         cached = self._cache.get(key)
         if cached and (now - cached[0]) < self._cache_ttl:
@@ -85,16 +92,18 @@ class RegistryMetadataClient:
         meta: PackageMetadata | None = None
         try:
             if eco == "npm":
-                meta = self._fetch_npm(pkg)
+                meta = self._fetch_npm(pkg, version)
             else:
                 meta = self._fetch_pypi(pkg)
         except Exception:
             meta = None
 
+        if len(self._cache) >= 4096 and key not in self._cache:
+            self._cache.pop(next(iter(self._cache)))
         self._cache[key] = (now, meta)
         return meta
 
-    def _fetch_npm(self, name: str) -> PackageMetadata | None:
+    def _fetch_npm(self, name: str, version: str = "") -> PackageMetadata | None:
         valid = validate_package_name("npm", name)
         if not valid:
             return None
@@ -117,13 +126,20 @@ class RegistryMetadataClient:
         )
 
         versions = payload.get("versions") if isinstance(payload.get("versions"), dict) else {}
-        latest_obj = versions.get(latest_ver) if latest_ver and isinstance(versions.get(latest_ver), dict) else {}
+        selected_ver = version or latest_ver
+        latest_obj = versions.get(selected_ver) if isinstance(versions.get(selected_ver), dict) else {}
         scripts = latest_obj.get("scripts") if isinstance(latest_obj.get("scripts"), dict) else {}
-        has_install = any(k in scripts for k in ("preinstall", "install", "postinstall"))
+        hooks = ("preinstall", "install", "postinstall")
+        has_install = any(k in scripts for k in hooks)
+        suspicious_install = any(
+            isinstance(scripts.get(hook), str) and SUSPICIOUS_INSTALL_SCRIPT_RE.search(scripts[hook])
+            for hook in hooks
+        )
 
         repo_field = latest_obj.get("repository") or payload.get("repository")
         repo_url = _extract_repo_url(repo_field)
-        changed = _detect_npm_maintainer_change(versions, latest_ver, maintainers)
+        changed = selected_ver == latest_ver and _detect_npm_maintainer_change(versions, latest_ver, maintainers)
+        distribution = latest_obj.get("dist")
 
         return PackageMetadata(
             ecosystem="npm",
@@ -134,6 +150,10 @@ class RegistryMetadataClient:
             maintainer_changed_recently=changed,
             repository_url=repo_url,
             has_install_scripts=has_install,
+            suspicious_install_script=suspicious_install,
+            declared_license=_license_expression(latest_obj.get("license")),
+            attestations_declared=bool(distribution.get("attestations")) if isinstance(distribution, dict) else None,
+            release_version=selected_ver if latest_obj else None,
         )
 
     def _fetch_pypi(self, name: str) -> PackageMetadata | None:
@@ -179,7 +199,15 @@ class RegistryMetadataClient:
             maintainer_changed_recently=False,
             repository_url=repo_url,
             has_install_scripts=False,
+            declared_license=_license_expression(info.get("license_expression") or info.get("license")),
+            release_version=_str_or_none(info.get("version")),
         )
+
+
+def _license_expression(value: Any) -> str | None:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9().+ \-]{1,100}", value):
+        return value.strip() or None
+    return None
 
 
 def _http_get_json(url: str, timeout: float) -> dict[str, Any] | None:

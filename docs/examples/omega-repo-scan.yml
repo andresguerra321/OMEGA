@@ -5,6 +5,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    paths:
+      - '**/package*.json'
+      - '**/yarn.lock'
+      - '**/pnpm-lock.yaml'
+      - '**/requirements*.txt'
+      - '**/pyproject.toml'
+      - '**/poetry.lock'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/pom.xml'
 
 permissions:
   contents: read
@@ -16,6 +28,8 @@ jobs:
     steps:
       - name: Checkout código fuente
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Ejecutar OMEGA Repo Scanner
         uses: ./.github/actions/omega-scan
@@ -24,4 +38,5 @@ jobs:
           omega-url: ${{ vars.OMEGA_URL }}
           api-token: ${{ secrets.OMEGA_API_TOKEN }}
           fail-on: "HIGH"
-          upload-sarif: "true"
+          offline: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+          upload-sarif: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}

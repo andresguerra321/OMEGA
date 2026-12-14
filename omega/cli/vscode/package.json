@@ -1,0 +1,34 @@
+{
+  "name": "omega-security",
+  "displayName": "OMEGA Seguridad de Código",
+  "publisher": "omega-security",
+  "description": "Revisión estática local del espacio con OMEGA CLI",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "repository": {"type": "git", "url": "https://github.com/andresguerra321/OMEGA.git"},
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.cjs",
+  "files": ["extension.cjs", "README.md"],
+  "extensionKind": ["workspace"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "commands": [{ "command": "omega.scanWorkspace", "title": "OMEGA: Revisar repositorio" }],
+    "configuration": {
+      "title": "OMEGA",
+      "properties": {
+        "omega.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Ruta absoluta de omega_cli.py instalada en este equipo."
+        },
+        "omega.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Ruta absoluta de Python 3.12 con las dependencias del CLI."
+        }
+      }
+    }
+  }
+}

@@ -23,7 +23,15 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any, Callable
 
+from agent_guard_scanner import is_agent_related_path, scan_agent_and_mcp_file
 from archive_safety import validate_archive
+from cicd_docker_scanner import (
+    is_dockerfile_path,
+    is_github_actions_workflow_path,
+    scan_dockerfile,
+    scan_github_actions_workflow,
+)
+from owasp_rules import scan_repo_source_with_owasp
 from registry_clients import PackageMetadata, RegistryMetadataClient, days_since_iso
 from schemas import ScanFinding, ScanStatus
 
@@ -42,10 +50,15 @@ _DIRECT_MANIFEST_FILENAMES = frozenset(
     {
         "package.json",
         "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
         "requirements.txt",
+        "poetry.lock",
         "pom.xml",
         "go.mod",
+        "go.sum",
         "cargo.toml",
+        "cargo.lock",
         "setup.py",
         "pyproject.toml",
         ".env",
@@ -129,6 +142,29 @@ _CREDENTIAL_RULES: tuple[tuple[str, str, re.Pattern[str], str], ...] = (
             "2) Restringe los scopes OAuth de la aplicación al mínimo necesario."
         ),
     ),
+    (
+        "SECRET-CREDENTIAL-PAYMENT-01",
+        "Credencial de producción de un proveedor de pagos",
+        re.compile(r"\b(?:sk|rk)_live_[A-Za-z0-9]{20,}\b"),
+        "Revoca la clave en el panel de pagos, revisa el historial de solicitudes y emite una clave con alcance mínimo.",
+    ),
+    (
+        "SECRET-CREDENTIAL-DATABASE-01",
+        "Credencial embebida en una URI de base de datos",
+        re.compile(r"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis(?:s)?)://[^\s:@]+:[^\s@]{8,}@[^\s\"'<>]+"),
+        "Rota la credencial de la base de datos y carga el acceso desde el gestor de secretos.",
+    ),
+    (
+        "SECRET-CREDENTIAL-JWT-01",
+        "Token JWT firmado en texto plano",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{24,}\b"),
+        "Invalida el token y revisa su vencimiento, alcance y origen.",
+    ),
+)
+
+_ENTROPY_ASSIGNMENT = re.compile(
+    r"(?i)\b[A-Z0-9_]*(?:TOKEN|API_KEY|SECRET|PASSWORD)[A-Z0-9_]*[\"']?\s*[:=]\s*"
+    r"[\"']([A-Za-z0-9+/=_-]{24,160})[\"']"
 )
 
 _SAFE_PLACEHOLDER_MARKERS = (
@@ -204,6 +240,7 @@ def scan_archive_bytes(
     *,
     registry_client: RegistryMetadataClient | None = None,
     advisory_lookup: Callable[[str, str], dict[str, Any] | None] | None = None,
+    include_known_vulnerabilities: bool = False,
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_files: int = DEFAULT_MAX_FILES,
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
@@ -216,13 +253,22 @@ def scan_archive_bytes(
 
     started = time.monotonic()
     clean_base = filename.replace("\\", "/").rsplit("/", 1)[-1].strip()
-    if clean_base.lower() in _DIRECT_MANIFEST_FILENAMES and not raw.startswith((b"PK\x03\x04", b"\x1f\x8b")):
+    is_direct_single = (
+        clean_base.lower() in _DIRECT_MANIFEST_FILENAMES
+        or (clean_base.lower().startswith("requirements") and clean_base.lower().endswith(".txt"))
+        or is_dockerfile_path(clean_base)
+        or is_agent_related_path(clean_base)
+        or clean_base.lower().endswith((".yml", ".yaml"))
+    )
+    if is_direct_single and not raw.startswith((b"PK\x03\x04", b"\x1f\x8b")):
         if b"\x00" in raw[:1024]:
             raise ValueError("El manifiesto enviado contiene datos binarios no permitidos.")
         files = [(clean_base, raw.decode("utf-8-sig", errors="replace"))]
+        standalone_yaml = clean_base.lower().endswith((".yml", ".yaml"))
     else:
         validate_archive(filename, raw)
         files = _extract_text_files_in_memory(filename, raw, max_files=max_files)
+        standalone_yaml = False
     findings: list[ScanFinding] = []
     limitations: list[str] = []
     dependencies: list[tuple[str, str, str]] = []
@@ -232,7 +278,15 @@ def scan_archive_bytes(
         if (time.monotonic() - started) > timeout_seconds:
             limitations.append("Análisis detenido al alcanzar el límite de tiempo configurado.")
             break
-        _run_static_content_detectors(rel_path, text, findings, dependencies, dependency_records)
+        _run_static_content_detectors(
+            rel_path,
+            text,
+            findings,
+            dependencies,
+            dependency_records,
+            limitations=limitations,
+            standalone_yaml=standalone_yaml,
+        )
 
     client = registry_client or RegistryMetadataClient()
     ref_now = now or datetime.now(timezone.utc)
@@ -248,6 +302,11 @@ def scan_archive_bytes(
         if key not in seen_dep_records:
             seen_dep_records.add(key)
             normalized_deps.append(rec)
+
+    if include_known_vulnerabilities and time.monotonic() - started + 5 <= timeout_seconds:
+        from dependency_delta import evaluate_known_vulnerabilities
+
+        findings.extend(evaluate_known_vulnerabilities(dependency_records, files, limitations))
 
     for ecosystem, pkg_name, location in dependencies:
         if (time.monotonic() - started) > timeout_seconds:
@@ -281,6 +340,7 @@ def scan_archive_bytes(
         if meta is not None:
             _run_metadata_context_detectors(meta, location, findings, ref_now)
 
+    findings = [_redact_finding(finding) for finding in findings]
     score, breakdown = compute_explainable_score(findings)
     summary = (
         f"Se detectaron {len(findings)} señal(es) estática(s) con puntaje compuesto {score}/100."
@@ -352,12 +412,42 @@ def _build_purl(ecosystem: str, name: str, version: str = "") -> str:
     return f"pkg:{ecosystem}/{clean_name}" + (f"@{clean_ver}" if clean_ver else "")
 
 
+def _redact_inline_secrets(snippet: str) -> str:
+    cleaned = snippet
+    for _, _, pattern, _ in _CREDENTIAL_RULES:
+        cleaned = pattern.sub("[CREDENTIAL_REDACTED]", cleaned)
+    for match in _ENTROPY_ASSIGNMENT.finditer(cleaned):
+        if _has_high_entropy(match[1]):
+            cleaned = cleaned.replace(match[1], "[CREDENTIAL_REDACTED]")
+    return cleaned
+
+
+def _redact_finding(finding: ScanFinding) -> ScanFinding:
+    return finding.model_copy(update={
+        "evidence": _redact_inline_secrets(finding.evidence)[:1000],
+        "location": _redact_inline_secrets(finding.location)[:500],
+        "explanation": _redact_inline_secrets(finding.explanation)[:1000],
+    })
+
+
+def _has_high_entropy(value: str) -> bool:
+    if not any(char.isdigit() for char in value) or not any(char.isalpha() for char in value):
+        return False
+    return -sum(
+        (count := value.count(char) / len(value)) * math.log2(count)
+        for char in set(value)
+    ) >= 3.8
+
+
 def _run_static_content_detectors(
     rel_path: str,
     text: str,
     findings: list[ScanFinding],
     dependencies: list[tuple[str, str, str]],
     dependency_records: list[dict[str, Any]] | None = None,
+    *,
+    limitations: list[str] | None = None,
+    standalone_yaml: bool = False,
 ) -> None:
     rel_path = rel_path.replace("\\", "/")
     text = text.lstrip("\ufeff")
@@ -587,6 +677,14 @@ def _run_static_content_detectors(
                     ),
                 )
             )
+    else:
+        from dependency_delta import extract_additional_lockfile_dependencies
+
+        extra_deps, extra_records = extract_additional_lockfile_dependencies(rel_path, text)
+        if extra_deps:
+            dependencies.extend(extra_deps)
+        if extra_records:
+            dep_records.extend(extra_records)
 
     exfil_match = _EXFIL_RE.search(text)
     if exfil_match:
@@ -646,22 +744,83 @@ def _run_static_content_detectors(
 
     _run_credential_detectors(rel_path, text, findings)
 
+    if is_github_actions_workflow_path(rel_path) or standalone_yaml:
+        gha_findings, gha_limits = scan_github_actions_workflow(
+            rel_path,
+            text,
+            allow_standalone_filename=standalone_yaml,
+        )
+        if limitations is not None and gha_limits:
+            limitations.extend(gha_limits)
+        for item in gha_findings:
+            findings.append(
+                ScanFinding(
+                    rule_id=str(item["rule_id"]),
+                    severity=item["severity"],
+                    confidence=float(item["confidence"]),
+                    evidence=_redact_inline_secrets(str(item["evidence"]))[:1000],
+                    location=str(item["location"])[:500],
+                    explanation=str(item["explanation"])[:1000],
+                )
+            )
+
+    if is_dockerfile_path(rel_path):
+        for item in scan_dockerfile(rel_path, text):
+            findings.append(
+                ScanFinding(
+                    rule_id=str(item["rule_id"]),
+                    severity=item["severity"],
+                    confidence=float(item["confidence"]),
+                    evidence=_redact_inline_secrets(str(item["evidence"]))[:1000],
+                    location=str(item["location"])[:500],
+                    explanation=str(item["explanation"])[:1000],
+                )
+            )
+
+    for item in scan_agent_and_mcp_file(rel_path, text):
+        findings.append(
+            ScanFinding(
+                rule_id=str(item["rule_id"]),
+                severity=item["severity"],
+                confidence=float(item["confidence"]),
+                evidence=_redact_inline_secrets(str(item["evidence"]))[:1000],
+                location=str(item["location"])[:500],
+                explanation=str(item["explanation"])[:1000],
+            )
+        )
+
+    for item in scan_repo_source_with_owasp(rel_path, text):
+        findings.append(
+            ScanFinding(
+                rule_id=str(item["rule_id"]),
+                severity=item["severity"],
+                confidence=float(item["confidence"]),
+                evidence=_redact_inline_secrets(str(item["evidence"]))[:1000],
+                location=str(item["location"])[:500],
+                explanation=str(item["explanation"])[:1000],
+            )
+        )
+
 
 def _run_credential_detectors(
     rel_path: str,
     text: str,
     findings: list[ScanFinding],
+    *,
+    first_line: int = 1,
 ) -> None:
     """Detecta credenciales expuestas redactando SIEMPRE el valor (solo tipo + ubicación + guía de rotación)."""
     seen_in_file: set[tuple[str, int]] = set()
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    for line_no, line in enumerate(text.splitlines(), start=first_line):
         if len(line) > 4000:
             continue
         lower_line = line.lower()
         if any(marker in lower_line for marker in _SAFE_PLACEHOLDER_MARKERS):
             continue
+        matched_provider = False
         for rule_id, cred_label, pattern, rotation_guide in _CREDENTIAL_RULES:
             if pattern.search(line):
+                matched_provider = True
                 key = (rule_id, line_no)
                 if key in seen_in_file:
                     continue
@@ -676,6 +835,14 @@ def _run_credential_detectors(
                         explanation=f"{cred_label} ({rel_path}:{line_no}). {rotation_guide}",
                     )
                 )
+        candidate = _ENTROPY_ASSIGNMENT.search(line)
+        if not matched_provider and candidate and _has_high_entropy(candidate[1]):
+            findings.append(ScanFinding(
+                rule_id="SECRET-CREDENTIAL-ENTROPY-01", severity="MEDIUM", confidence=0.65,
+                evidence="[CREDENTIAL_REDACTED] Asignación de alta entropía.",
+                location=f"{rel_path}:{line_no}",
+                explanation="Revisa si la asignación contiene una credencial válida y rótala si estuvo expuesta.",
+            ))
 
 
 def _edit_distance_is_one(a: str, b: str) -> bool:
