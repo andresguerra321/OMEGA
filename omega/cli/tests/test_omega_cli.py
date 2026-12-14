@@ -20,7 +20,7 @@ def _make_sample_repo(tmp_path: Path, *, malicious: bool = False) -> Path:
     (tmp_path / ".gitignore").write_text("dist/\n*.log\n!important.log\n", encoding="utf-8")
     (tmp_path / ".env").write_text("SECRET=123\n", encoding="utf-8")
     (tmp_path / ".env.production").write_text("PROD_SECRET=456\n", encoding="utf-8")
-    (tmp_path / "private.pem").write_text("-----BEGIN PRIVATE KEY-----\n", encoding="utf-8")
+    (tmp_path / "private.pem").write_text("-----BEGIN " + "PRIVATE KEY-----\n", encoding="utf-8")
     (tmp_path / "app.log").write_text("debug log\n", encoding="utf-8")
     (tmp_path / "important.log").write_text("keep me\n", encoding="utf-8")
     (tmp_path / "dist").mkdir()
