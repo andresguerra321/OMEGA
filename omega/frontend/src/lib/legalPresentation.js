@@ -12,6 +12,15 @@ export const PROCESS_TYPES = {
   COMERCIAL: 'Comercial',
   OTRO: 'Otro',
 };
-export const CONFLICT_ROLE_LABELS = { CLIENT: 'Cliente', COUNTERPARTY: 'Contraparte' };
+export const SUGGESTED_STAGES = {
+  CIVIL: ['Demanda', 'Admisión', 'Contestación', 'Audiencia inicial', 'Pruebas', 'Alegatos', 'Sentencia', 'Apelación', 'Ejecución'],
+  LABORAL: ['Reclamación previa', 'Demanda', 'Conciliación', 'Pruebas', 'Alegatos', 'Sentencia', 'Apelación'],
+  PENAL: ['Indagación', 'Imputación', 'Acusación', 'Preparatoria', 'Juicio oral', 'Sentencia', 'Apelación'],
+  FAMILIA: ['Conciliación', 'Demanda', 'Medidas provisionales', 'Audiencia', 'Sentencia', 'Seguimiento'],
+  ADMINISTRATIVO: ['Vía gubernativa', 'Demanda', 'Audiencia inicial', 'Pruebas', 'Alegatos', 'Sentencia', 'Segunda instancia'],
+  COMERCIAL: ['Precontractual', 'Reclamación', 'Arbitraje / Demanda', 'Pruebas', 'Laudo / Sentencia', 'Ejecución'],
+  OTRO: ['Inicio', 'Trámite', 'Pruebas', 'Decisión', 'Cierre'],
+};
+export const CONFLICT_ROLE_LABELS = { CLIENT: 'Cliente', COUNTERPARTY: 'Contraparte', OTHER: 'Otra parte' };
 export const DOCUMENT_STATES = { PROCESSING: 'En proceso', INDEXED: 'Listo', FAILED: 'No se pudo procesar', REJECTED: 'Rechazado', REINDEX_REQUIRED: 'Actualizar índice' };
 

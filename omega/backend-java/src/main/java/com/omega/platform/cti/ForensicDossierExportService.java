@@ -47,6 +47,12 @@ public class ForensicDossierExportService {
     @Autowired
     private com.omega.platform.security.WorkspaceMfaPolicyService mfaPolicy;
 
+    @Autowired(required = false)
+    private com.omega.platform.service.LegalCasePartyService partyService;
+
+    @Autowired(required = false)
+    private com.omega.platform.service.LegalConflictService conflictService;
+
     public ForensicDossierExportService(ExpedienteAuthorizationService authorization, DocumentRepository documents,
             AuditLogRepository logs, AuditLogService audit, ObjectMapper mapper) {
         this(authorization, documents, logs, audit, mapper, null);
@@ -116,6 +122,24 @@ public class ForensicDossierExportService {
                 }
             }
             pdf.add(permTable);
+            if (!payload.caseParties().isEmpty()) {
+                section(pdf, "4.1 Partes Registradas del Expediente");
+                PdfPTable partyTable = table("Rol", "Nombre registrado");
+                for (CasePartyItem party : payload.caseParties()) {
+                    row(partyTable, party.partyRole() + (party.primary() ? " (Principal)" : ""), party.displayName());
+                }
+                pdf.add(partyTable);
+            }
+            if (!payload.conflictCertificates().isEmpty()) {
+                section(pdf, "4.2 Constancias de Verificación de Conflictos");
+                PdfPTable certTable = table("Fecha UTC / Coincidencias", "SHA-256 Constancia");
+                for (ConflictCertificateItem cert : payload.conflictCertificates()) {
+                    row(certTable, cert.checkedAtUtc() + "\nTotal: " + cert.totalMatches()
+                            + " (accesibles: " + cert.accessibleMatches() + ", restringidas: " + cert.restrictedMatches() + ")",
+                            cert.certificateSha256());
+                }
+                pdf.add(certTable);
+            }
             section(pdf, "5. Verificación Técnica de Integridad y Cadena de Custodia (audit_logs)");
             var integrity = payload.packageIntegrity();
             pdf.add(new Paragraph("Hash del paquete (" + integrity.algorithm() + "): " + integrity.sha256Hash(), font(9, true)));
@@ -192,12 +216,25 @@ public class ForensicDossierExportService {
         var caseMeta = new CaseMetadata(expedienteId, scope.tenantId(), "Expediente " + expedienteId, expediente.getClassification().name(), expediente.getCreatedAt(),
                 expediente.getCaseReference(), expediente.getStatus() == null ? null : expediente.getStatus().name(), expediente.getClientName(),
                 expediente.getCounterpartyName(), expediente.getCourtName(), expediente.getProcessType(), expediente.getCaseStage());
-        String pkgHash = computePackageHash(caseMeta, evidence, activePermissions, chain.finalHash(), exportedAt);
+        var caseParties = partyService == null
+                ? List.<CasePartyItem>of()
+                : partyService.listParties(scope.tenantId(), expedienteId).stream()
+                        .map(p -> new CasePartyItem(p.id(), p.partyRole(), p.displayName(), p.primary()))
+                        .toList();
+        var conflictCertificates = conflictService == null
+                ? List.<ConflictCertificateItem>of()
+                : conflictService.listCertificates(scope.tenantId(), expedienteId).stream()
+                        .map(c -> new ConflictCertificateItem(
+                                c.id(), c.actorUserId(), c.totalMatches(), c.accessibleMatches(),
+                                c.restrictedMatches(), c.ethicalWallApplied(), c.certificateSha256(), c.checkedAt()))
+                        .toList();
+        String pkgHash = computePackageHash(caseMeta, evidence, activePermissions, caseParties, conflictCertificates, chain.finalHash(), exportedAt);
         var packageIntegrity = new PackageIntegrity("SHA-256", pkgHash,
                 "Verificación técnica de integridad del paquete exportado; no constituye firma electrónica ni acredita valor probatorio legal.");
-        return new DossierExportPayload("omega-dossier-v2", exportedAt,
+        return new DossierExportPayload("omega-dossier-v3", exportedAt,
                 caseMeta,
-                risk, summary, evidence, List.copyOf(findings), activePermissions, packageIntegrity, chain, List.of(
+                risk, summary, evidence, List.copyOf(findings), activePermissions, caseParties, conflictCertificates,
+                packageIntegrity, chain, List.of(
                 "Informe automatizado de OMEGA: verificación técnica de integridad; no constituye firma electrónica, certificación jurídica ni sello de tiempo de una autoridad externa.",
                 "CHAIN_VALID verifica la consistencia del snapshot almacenado; no demuestra autenticidad del archivo original ni detecta una reescritura completa de la cadena o eliminación de su cola sin un anclaje externo previo.",
                 "Se verifica toda la cadena del tenant en orden chain_seq. Los registros de otros recursos se incluyen solo como compromisos hash, sin metadatos privados; no se pueden recalcular externamente sin acceso autorizado al registro original.",
@@ -206,6 +243,12 @@ public class ForensicDossierExportService {
 
     static String computePackageHash(CaseMetadata meta, List<EvidenceItem> evidence,
             List<PermissionItem> permissions, String chainFinalHash, Instant exportedAt) {
+        return computePackageHash(meta, evidence, permissions, List.of(), List.of(), chainFinalHash, exportedAt);
+    }
+
+    static String computePackageHash(CaseMetadata meta, List<EvidenceItem> evidence,
+            List<PermissionItem> permissions, List<CasePartyItem> caseParties,
+            List<ConflictCertificateItem> conflictCertificates, String chainFinalHash, Instant exportedAt) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             updateFrame(md, String.valueOf(meta.expedienteId()));
@@ -230,6 +273,17 @@ public class ForensicDossierExportService {
             for (PermissionItem p : permissions) {
                 updateFrame(md, String.valueOf(p.userId()));
                 updateFrame(md, p.permission());
+            }
+            updateFrame(md, String.valueOf(caseParties.size()));
+            for (CasePartyItem cp : caseParties) {
+                updateFrame(md, String.valueOf(cp.id()));
+                updateFrame(md, cp.partyRole());
+                updateFrame(md, cp.displayName());
+            }
+            updateFrame(md, String.valueOf(conflictCertificates.size()));
+            for (ConflictCertificateItem cc : conflictCertificates) {
+                updateFrame(md, String.valueOf(cc.id()));
+                updateFrame(md, cc.certificateSha256());
             }
             updateFrame(md, chainFinalHash);
             return HexFormat.of().formatHex(md.digest());
@@ -281,8 +335,12 @@ public class ForensicDossierExportService {
 
     public record DossierExportPayload(String schemaVersion, Instant exportedAtUtc, CaseMetadata caseMetadata, String riskLevel,
             String executiveSummary, List<EvidenceItem> evidence, List<FindingItem> findings,
-            List<PermissionItem> activePermissions, PackageIntegrity packageIntegrity,
+            List<PermissionItem> activePermissions, List<CasePartyItem> caseParties,
+            List<ConflictCertificateItem> conflictCertificates, PackageIntegrity packageIntegrity,
             ChainOfCustody chainOfCustody, List<String> limitations) {}
+    public record CasePartyItem(UUID id, String partyRole, String displayName, boolean primary) {}
+    public record ConflictCertificateItem(UUID id, UUID actorUserId, int totalMatches, int accessibleMatches,
+            int restrictedMatches, boolean ethicalWallApplied, String certificateSha256, Instant checkedAtUtc) {}
     public record PermissionItem(UUID userId, String permission, Instant grantedAtUtc) {}
     public record PackageIntegrity(String algorithm, String sha256Hash, String disclaimer) {}
     public record CaseMetadata(UUID expedienteId, UUID tenantId, String title, String classification, Instant createdAtUtc,

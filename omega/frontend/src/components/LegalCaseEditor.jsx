@@ -9,6 +9,7 @@ import {
   LEGAL_PRIMARY,
   LEGAL_SECONDARY,
   PROCESS_TYPES,
+  SUGGESTED_STAGES,
 } from '../lib/legalPresentation.js';
 
 function formatMatchRoles(roles) {
@@ -168,7 +169,23 @@ export function LegalCaseEditor({ value, onSave, onClose }) {
           <LegalConflictBanner groups={hasConflictCandidate ? conflictGroups : []} />
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="space-y-1 text-sm text-white/70">Despacho o juzgado<input name="courtName" maxLength={200} value={draft.courtName} onChange={change} className={LEGAL_INPUT} /></label>
-            <label className="space-y-1 text-sm text-white/70">Etapa procesal<input name="caseStage" maxLength={60} value={draft.caseStage} onChange={change} className={LEGAL_INPUT} /></label>
+            <label className="space-y-1 text-sm text-white/70">
+              Etapa procesal
+              <input
+                name="caseStage"
+                list="legal-suggested-stages"
+                maxLength={60}
+                value={draft.caseStage}
+                onChange={change}
+                placeholder="Elige una sugerencia o escribe texto libre"
+                className={LEGAL_INPUT}
+              />
+              <datalist id="legal-suggested-stages">
+                {(SUGGESTED_STAGES[draft.processType] || SUGGESTED_STAGES.OTRO).map(stage => (
+                  <option key={stage} value={stage} />
+                ))}
+              </datalist>
+            </label>
           </div>
           <label className="block space-y-1 text-sm text-white/70">Descripción<textarea name="description" maxLength={10000} rows={3} value={draft.description} onChange={change} className={LEGAL_INPUT} /></label>
           <div className="grid gap-4 sm:grid-cols-2">

@@ -108,7 +108,7 @@ class ForensicDossierExportTest {
         LegalCaseService.applyCaseSheet(expediente, "Cliente Sintético SAS", "Contraparte Sintética Ltda", "Juzgado 4 Civil", "CIVIL", "Admisión");
         when(authorization.requireReadAccess(any(), eq(caseId))).thenReturn(expediente);
         var payload = exporter.exportAsJson(caseId);
-        assertThat(payload.schemaVersion()).isEqualTo("omega-dossier-v2");
+        assertThat(payload.schemaVersion()).isEqualTo("omega-dossier-v3");
         var meta = payload.caseMetadata();
         assertThat(meta.caseReference()).isEqualTo("RAD-2026-001");
         assertThat(meta.clientName()).isEqualTo("Cliente Sintético SAS");

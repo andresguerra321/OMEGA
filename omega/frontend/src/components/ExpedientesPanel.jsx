@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { FolderOpen, ArrowLeft, ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { FolderOpen, ArrowLeft, ChevronDown, ChevronRight, Search, ShieldCheck } from 'lucide-react';
 import { legalApi, queryCasePartyConflicts } from '../lib/legalApi.js';
 import { useLegalData } from '../lib/useLegalData.js';
 import { LegalDocumentAiPanel } from './LegalDocumentAiPanel';
@@ -12,12 +12,14 @@ import { LegalDocumentsPanel } from './LegalDocumentsPanel';
 import { LegalTimelineTab } from './LegalTimelineTab';
 import { LegalObservationsTab } from './LegalObservationsTab';
 import { LegalAdminIssuesPanel } from './LegalAdminIssuesPanel';
+import { LegalExpedienteSecurityTab } from './LegalExpedienteSecurityTab';
+import { LegalFactMatrixTab } from './LegalFactMatrixTab';
 import { LegalFirmSearchPanel } from './LegalFirmSearchPanel';
 import { LegalOnboardingGuide } from './LegalOnboardingGuide';
 import DossierExportButtons from './DossierExportButtons';
 
-const TABS = [['documents', 'Documentos'], ['assistant', 'Asistente'], ['timeline', 'Cronología'], ['observations', 'Pasajes y revisión'], ['access', 'Acceso'], ['activity', 'Actividad']];
-const DEFAULT_FILTERS = { search: '', status: '', classification: '', order: 'updated' };
+const TABS = [['documents', 'Documentos'], ['assistant', 'Asistente'], ['timeline', 'Cronología'], ['observations', 'Pasajes y revisión'], ['matrix', 'Hechos y pruebas'], ['security', 'Seguridad'], ['access', 'Acceso'], ['activity', 'Actividad']];
+const DEFAULT_FILTERS = { search: '', status: '', classification: '', order: 'updated', processType: '', caseStage: '', courtName: '', party: '' };
 
 function CaseSheetSummary({ value }) {
   const entries = [
@@ -85,7 +87,17 @@ function CaseDetail({ id, onBack, onEdit, onDeleted, onOpenAssistant, currentUse
           </div>
         </div>
       )}
-      <h2 className="break-words text-xl font-semibold text-white">{value.title}</h2>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <h2 className="break-words text-xl font-semibold text-white">{value.title}</h2>
+        <button
+          type="button"
+          onClick={() => setTab('security')}
+          className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#141923]/75 hover:border-[#2F6FED]/50 px-2.5 py-1 text-[11px] font-medium text-white/80 hover:text-white transition-colors cursor-pointer"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-[#2F6FED]" strokeWidth={1.75} />
+          <span>Seguridad</span>
+        </button>
+      </div>
       <p className="text-sm text-white/60">{CASE_STATES[value.status]} · {CASE_CLASSES[value.classification]}{value.reference ? ` · ${value.reference}` : ''}</p>
       {value.description && <p className="whitespace-pre-wrap text-sm leading-relaxed text-white/70">{value.description}</p>}
       <CaseSheetSummary value={value} />
@@ -101,6 +113,8 @@ function CaseDetail({ id, onBack, onEdit, onDeleted, onOpenAssistant, currentUse
         {tab === 'assistant' && <LegalCaseAssistantTab key={value.id} value={value} policyAccepted={policyAccepted} />}
         {tab === 'timeline' && <LegalTimelineTab key={value.id} value={value} role={role} policyAccepted={policyAccepted} />}
         {tab === 'observations' && <LegalObservationsTab key={value.id} value={value} policyAccepted={policyAccepted} />}
+        {tab === 'matrix' && <LegalFactMatrixTab key={value.id} value={value} role={role} />}
+        {tab === 'security' && <LegalExpedienteSecurityTab key={value.id} value={value} role={role} />}
         {tab === 'access' && <LegalAccessPreview key={value.id} value={value} />}
         {tab === 'activity' && <LegalActivityPreview key={value.id} value={value} currentUserId={currentUserId} />}
       </section>
@@ -120,7 +134,9 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
   const load = useCallback(() => legalApi.cases({ ...filters, page, size: 20 }), [filters, page]);
   const request = useLegalData(load);
   const canCreate = ['ADMIN', 'ANALYST'].includes(authSession?.role);
-  const hasFilters = Boolean(filters.search.trim() || filters.status || filters.classification);
+  const hasFilters = Boolean(
+    filters.search.trim() || filters.status || filters.classification || filters.processType || filters.caseStage.trim() || filters.courtName.trim() || filters.party.trim()
+  );
   const change = event => { setFilters(previous => ({ ...previous, [event.target.name]: event.target.value })); setPage(0); };
   function clearFilters() {
     setFilters(DEFAULT_FILTERS);
@@ -180,12 +196,16 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
                   <path d="M12 3c2.755 0 5.455.232 8.083.678.533.09.917.556.917 1.096v1.044a2.25 2.25 0 0 1-.659 1.591l-5.432 5.432a2.25 2.25 0 0 0-.659 1.591v2.927a2.25 2.25 0 0 1-1.244 2.013L9.75 21v-6.568a2.25 2.25 0 0 0-.659-1.591L3.659 7.409A2.25 2.25 0 0 1 3 5.818V4.774c0-.54.384-1.006.917-1.096A48.32 48.32 0 0 1 12 3Z" />
                 </svg>
                 Filtros y orden
-                {(filters.status || filters.classification) && <span className="text-xs text-zinc-400">· Filtros activos</span>}
+                {(filters.status || filters.classification || filters.processType || filters.caseStage.trim() || filters.courtName.trim() || filters.party.trim()) && <span className="text-xs text-zinc-400">· Filtros activos</span>}
                 <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="group-open:rotate-180 motion-safe:transition-transform" />
               </summary>
               <div className="grid gap-3 pb-3 sm:grid-cols-3">
                 <label className="space-y-1 text-sm text-zinc-300">Estado<select name="status" value={filters.status} onChange={change} className={LEGAL_INPUT}><option value="">Todos los estados</option>{Object.entries(CASE_STATES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
                 <label className="space-y-1 text-sm text-zinc-300">Clasificación<select name="classification" value={filters.classification} onChange={change} className={LEGAL_INPUT}><option value="">Todas las clasificaciones</option>{Object.entries(CASE_CLASSES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+                <label className="space-y-1 text-sm text-zinc-300">Tipo de proceso<select name="processType" value={filters.processType} onChange={change} className={LEGAL_INPUT}><option value="">Todos los procesos</option>{Object.entries(PROCESS_TYPES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+                <label className="space-y-1 text-sm text-zinc-300">Parte (cliente o contraparte)<input type="search" name="party" value={filters.party} onChange={change} maxLength={120} placeholder="Nombre normalizado de parte" className={LEGAL_INPUT} /></label>
+                <label className="space-y-1 text-sm text-zinc-300">Despacho o juzgado<input type="search" name="courtName" value={filters.courtName} onChange={change} maxLength={120} placeholder="Ej. Juzgado 5 Civil" className={LEGAL_INPUT} /></label>
+                <label className="space-y-1 text-sm text-zinc-300">Etapa procesal<input type="search" name="caseStage" value={filters.caseStage} onChange={change} maxLength={60} placeholder="Ej. Pruebas" className={LEGAL_INPUT} /></label>
                 <label className="space-y-1 text-sm text-zinc-300">Orden<select name="order" value={filters.order} onChange={change} className={LEGAL_INPUT}><option value="updated">Actualizados recientemente</option><option value="created">Más recientes</option><option value="title">Título</option></select></label>
               </div>
             </details>
