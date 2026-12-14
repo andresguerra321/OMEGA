@@ -157,8 +157,32 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
         classification: 'INTERNAL',
         reference: 'DEMO-SINTETICA-001',
         status: 'OPEN',
-        description: 'Expediente de demostración creado con datos 100% ficticios para explorar el flujo de documentos, cronología, asistente con citas y exportación de dossier. Puedes eliminarlo en cualquier momento.',
+        clientName: 'Inversiones Demo Andina S.A.S.',
+        counterpartyName: 'Comercializadora Sintética Ltda.',
+        courtName: 'Juzgado 5 Civil del Circuito (Demo)',
+        processType: 'CIVIL',
+        caseStage: 'Pruebas',
+        description: 'Expediente de demostración creado con datos 100% ficticios para explorar ficha del caso, partes adicionales, matriz hechos-pruebas, seguridad del expediente y exportación de dossier. Puedes eliminarlo en cualquier momento.',
       });
+      await Promise.allSettled([
+        legalApi.addParty(demo.id, { partyRole: 'OTHER', displayName: 'Fiduciaria Demo Andina S.A.' }),
+        (async () => {
+          const fact = await legalApi.createFact(demo.id, {
+            title: 'Incumplimiento de cláusula de canon comercial (Demo)',
+            factDate: '2026-02-15',
+            status: 'DISPUTED',
+            notes: 'Hecho ficticio precargado para probar la Matriz Hechos-Pruebas y sus brechas probatorias.',
+          });
+          const evidence = await legalApi.createEvidence(demo.id, {
+            label: 'Contrato comercial de arrendamiento · Cláusula 8 (Demo)',
+            kind: 'DOCUMENTO',
+            notes: 'Referencia sintética de prueba documental.',
+          });
+          if (fact?.id && evidence?.id) {
+            await legalApi.linkFactEvidence(demo.id, { factId: fact.id, evidenceId: evidence.id, strength: 'DIRECT' });
+          }
+        })(),
+      ]);
       setSelected(demo.id);
       request.reload();
     } finally {

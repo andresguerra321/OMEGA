@@ -1500,7 +1500,7 @@ export default function App() {
                                   }}
                                 />
                               ) : activeNav === 'seguridad_despacho' ? (
-                                <LegalDeskSecurityPanel />
+                                <LegalDeskSecurityPanel authSession={authSession} />
                               ) : activeNav === 'cuenta' ? (
                                 <AccountSettingsPanel
                                   authSession={authSession}

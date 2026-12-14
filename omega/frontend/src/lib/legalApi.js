@@ -38,6 +38,16 @@ export const legalApi = {
   adminDocumentIssues: () => apiFetch('/legal/admin/documents/issues'),
   firmSearch: (options = {}) => apiFetch(`/expedientes/search?${params(options)}`).then(page),
   conflicts: ({ name, excludeCaseId } = {}) => apiFetch(`/legal/conflicts?${params({ name, excludeCaseId })}`),
+  conflictSettings: () => apiFetch('/legal/conflicts/settings'),
+  updateConflictSettings: ethicalWallHideRestricted =>
+    apiFetch('/legal/conflicts/settings', { method: 'PUT', body: { ethicalWallHideRestricted: Boolean(ethicalWallHideRestricted) } }),
+  conflictCertificates: (expedienteId) =>
+    apiFetch(`/legal/conflicts/certificates${expedienteId ? `?${params({ expedienteId })}` : ''}`),
+  downloadConflictCertificate: certificateId =>
+    apiFetch(`/legal/conflicts/certificates/${encodeURIComponent(certificateId)}/download`),
+  parties: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties`),
+  addParty: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties`, { method: 'POST', body }),
+  removeParty: (id, partyId) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties/${encodeURIComponent(partyId)}`, { method: 'DELETE' }),
   securitySummary: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/security-summary`),
   inspectDeskFile: file => {
     const body = new FormData();

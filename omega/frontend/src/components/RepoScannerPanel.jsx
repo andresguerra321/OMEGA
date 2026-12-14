@@ -8,6 +8,7 @@ import {
   Copy,
   KeyRound,
   PackageSearch,
+  Play,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,6 +27,7 @@ import {
   unlinkGitHubInstallation,
 } from '../lib/api';
 import { isDesktopApp } from '../lib/desktopBridge';
+import { buildDemoRepoZipFile } from '../lib/demoRepoZip';
 import { ApiTokensCard } from './ApiTokensCard';
 import { DevProjectsTab } from './DevProjectsTab';
 import { DevFindingsTriageTab } from './DevFindingsTriageTab';
@@ -669,18 +671,32 @@ export function RepoScannerPanel({ authSession }) {
                   </div>
 
                   <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowAdvancedScan((prev) => !prev)}
-                      className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-                    >
-                      <span>Opciones avanzadas</span>
-                      {showAdvancedScan ? (
-                        <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedScan((prev) => !prev)}
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                      >
+                        <span>Opciones avanzadas</span>
+                        {showAdvancedScan ? (
+                          <ChevronUp className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        )}
+                      </button>
+
+                      {canScan && (
+                        <button
+                          type="button"
+                          disabled={scanning}
+                          onClick={() => void runFileScan(buildDemoRepoZipFile())}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#141923]/75 border border-white/[0.08] hover:border-[#2F6FED] px-3 py-1.5 text-[11px] font-medium text-slate-200 hover:text-white transition-colors cursor-pointer disabled:opacity-45"
+                        >
+                          <Play className="h-3.5 w-3.5 text-[#2F6FED]" strokeWidth={1.75} />
+                          <span>{scanning ? 'Analizando muestra…' : 'Probar con repositorio de muestra'}</span>
+                        </button>
                       )}
-                    </button>
+                    </div>
 
                     {showAdvancedScan && (
                       <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">

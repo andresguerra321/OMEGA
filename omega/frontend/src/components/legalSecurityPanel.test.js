@@ -38,3 +38,35 @@ test('LegalFactMatrixTab (F3/L5) se conecta en ExpedientesPanel sin emojis ni pr
   assert.ok(matrixSrc.includes('no sustituyen valoración probatoria'));
   assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(matrixSrc), false);
 });
+
+test('L4 (partes adicionales, muralla ética y constancias de conflicto) queda cableado en legalApi y UI', () => {
+  const apiSrc = readFileSync(new URL('../lib/legalApi.js', import.meta.url), 'utf8');
+  const tabSrc = readFileSync(new URL('./LegalExpedienteSecurityTab.jsx', import.meta.url), 'utf8');
+  const deskSrc = readFileSync(new URL('./LegalDeskSecurityPanel.jsx', import.meta.url), 'utf8');
+
+  assert.ok(apiSrc.includes('/legal/conflicts/settings'));
+  assert.ok(apiSrc.includes('/legal/conflicts/certificates'));
+  assert.ok(apiSrc.includes('/parties'));
+  assert.ok(tabSrc.includes('Partes vinculadas y control de conflictos'));
+  assert.ok(deskSrc.includes('Muralla ética del despacho'));
+  assert.ok(deskSrc.includes('Constancias recientes de verificación'));
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(tabSrc), false);
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(deskSrc), false);
+});
+
+test('Demo de repositorio Developer genera un ZIP válido (PKZIP) con archivos sintéticos', async () => {
+  const { buildStoredZipBytes, DEMO_REPO_FILES } = await import('../lib/demoRepoZip.js');
+  const bytes = buildStoredZipBytes(DEMO_REPO_FILES);
+  // Firma PK\x03\x04 al inicio
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+  assert.equal(bytes[2], 0x03);
+  assert.equal(bytes[3], 0x04);
+  // Firma EOCD PK\x05\x06 en los últimos 22 bytes
+  const eocdOffset = bytes.length - 22;
+  assert.equal(bytes[eocdOffset], 0x50);
+  assert.equal(bytes[eocdOffset + 1], 0x4b);
+  assert.equal(bytes[eocdOffset + 2], 0x05);
+  assert.equal(bytes[eocdOffset + 3], 0x06);
+  assert.equal(DEMO_REPO_FILES.length, 5);
+});
