@@ -22,6 +22,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from cryptography.exceptions import InvalidTag
 import local_auth
 from local_auth import signature
@@ -556,9 +557,11 @@ async def run_repo_scan(
     if len(raw) > DEFAULT_MAX_BYTES:
         raise HTTPException(status_code=413, detail="El archivo supera el límite máximo permitido (50 MiB).")
     try:
-        return scan_archive_bytes(
+        return await run_in_threadpool(
+            scan_archive_bytes,
             file.filename or "repo.tar.gz",
             raw,
+            include_known_vulnerabilities=True,
             max_files=max(1, min(int(max_files), 20000)),
             timeout_seconds=max(5.0, min(float(timeout_seconds), 120.0)),
         )
@@ -575,3 +578,49 @@ def get_repo_scan_status(scan_id: str):
     if not status:
         raise HTTPException(status_code=404, detail="Escaneo no encontrado o purgado por zero-retention.")
     return status
+
+
+@app.post("/api/repo/pr-delta")
+async def run_repo_pr_dependency_delta(
+    request: Request,
+    base_file: UploadFile = File(...),
+    head_file: UploadFile = File(...),
+    offline: bool = Form(False),
+):
+    """Calcula el delta de dependencias entre base y head de un PR y evalúa paquetes nuevos/actualizados con PKG-*."""
+    from dependency_delta import compute_archive_dependency_delta
+    from repo_scanner import DEFAULT_MAX_BYTES
+
+    base_raw = await base_file.read(DEFAULT_MAX_BYTES + 1)
+    head_raw = await head_file.read(DEFAULT_MAX_BYTES + 1)
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499, detail="Cliente desconectado; análisis de delta cancelado.")
+    if len(base_raw) > DEFAULT_MAX_BYTES or len(head_raw) > DEFAULT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uno de los archivos supera el límite máximo permitido (50 MiB).")
+    try:
+        return await run_in_threadpool(
+            compute_archive_dependency_delta,
+            base_file.filename or "base.tar.gz",
+            base_raw,
+            head_file.filename or "head.tar.gz",
+            head_raw,
+            offline=bool(offline),
+            include_known_vulnerabilities=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/repo/check-package")
+def run_check_single_package(payload: dict):
+    """Evalúa un paquete puntual (<ecosistema>:<paquete>@<versión>) en RAM con caché 300 s y timeout 5 s."""
+    from dependency_delta import check_package_spec
+
+    spec = str((payload or {}).get("spec") or "").strip()
+    offline = bool((payload or {}).get("offline", False))
+    if not spec or len(spec) > 320:
+        raise HTTPException(status_code=400, detail="Especificación de paquete inválida o ausente.")
+    try:
+        return check_package_spec(spec, offline=offline)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

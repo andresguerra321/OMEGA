@@ -34,9 +34,9 @@ public class ExpedienteService {
     private final UserRepository userRepository;
     private final ExpedienteAuthorizationService authorizationService;
     private final AuditLogService auditLogService;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private ObjectStoragePort objectStoragePort;
+    private final com.omega.platform.security.WorkspaceMfaPolicyService mfaPolicy;
+    private final LegalCasePartyService partyService;
+    private final ObjectStoragePort objectStoragePort;
 
     public ExpedienteService(
             ExpedienteRepository expedienteRepository,
@@ -46,22 +46,67 @@ public class ExpedienteService {
             ExpedienteAuthorizationService authorizationService,
             AuditLogService auditLogService
     ) {
+        this(
+                expedienteRepository,
+                permissionRepository,
+                documentRepository,
+                userRepository,
+                authorizationService,
+                auditLogService,
+                null,
+                null,
+                null
+        );
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ExpedienteService(
+            ExpedienteRepository expedienteRepository,
+            ExpedientePermissionRepository permissionRepository,
+            DocumentRepository documentRepository,
+            UserRepository userRepository,
+            ExpedienteAuthorizationService authorizationService,
+            AuditLogService auditLogService,
+            com.omega.platform.security.WorkspaceMfaPolicyService mfaPolicy,
+            LegalCasePartyService partyService,
+            @org.springframework.beans.factory.annotation.Autowired(required = false) ObjectStoragePort objectStoragePort
+    ) {
         this.expedienteRepository = expedienteRepository;
         this.permissionRepository = permissionRepository;
         this.documentRepository = documentRepository;
         this.userRepository = userRepository;
         this.authorizationService = authorizationService;
         this.auditLogService = auditLogService;
+        this.mfaPolicy = mfaPolicy;
+        this.partyService = partyService;
+        this.objectStoragePort = objectStoragePort;
     }
 
     @Transactional
     public ExpedienteSummaryResponse createExpediente(OmegaPrincipal principal, CreateExpedienteRequest request) {
-        ExpedienteEntity created = expedienteRepository.save(new ExpedienteEntity(
+        ExpedienteEntity entity = new ExpedienteEntity(
                 principal.tenantId(),
                 principal.userId(),
                 request.title().trim(),
                 request.classification() == null ? ClassificationLevel.CONFIDENTIAL : request.classification()
-        ));
+        );
+        LegalCaseService.applyCaseSheet(
+                entity,
+                request.clientName(),
+                request.counterpartyName(),
+                request.courtName(),
+                request.processType(),
+                request.caseStage()
+        );
+        ExpedienteEntity created = expedienteRepository.saveAndFlush(entity);
+        if (partyService != null) {
+            partyService.syncPrimaryParties(
+                    principal.tenantId(),
+                    created.getId(),
+                    created.getClientName(),
+                    created.getCounterpartyName()
+            );
+        }
         auditLogService.record(principal.tenantId(), principal.userId(), "EXPEDIENTE_CREATED", "EXPEDIENTE",
                 created.getId().toString(), Map.of("classification", created.getClassification().name()));
         return toSummary(created);
@@ -91,7 +136,12 @@ public class ExpedienteService {
                 expediente.getTitle(),
                 expediente.getClassification(),
                 expediente.getCreatedAt(),
-                documents
+                documents,
+                expediente.getClientName(),
+                expediente.getCounterpartyName(),
+                expediente.getCourtName(),
+                expediente.getProcessType(),
+                expediente.getCaseStage()
         );
     }
 
@@ -102,7 +152,10 @@ public class ExpedienteService {
             GrantPermissionRequest request
     ) {
         ExpedienteEntity expediente = authorizationService.requirePermissionManagementAccess(principal, expedienteId);
-        UserEntity targetUser = userRepository.findByIdAndTenantId(request.userId(), principal.tenantId())
+        if (mfaPolicy != null) mfaPolicy.requireRecentMfaIfOrganizationalLegal(principal);
+        userRepository.findActiveWorkspaceMember(request.userId(), principal.tenantId())
+                .orElseThrow(() -> new ResourceNotFoundException("Usuario destino no encontrado en el tenant actual"));
+        UserEntity targetUser = userRepository.findById(request.userId())
                 .filter(UserEntity::isActive)
                 .orElseThrow(() -> new ResourceNotFoundException("Usuario destino no encontrado en el tenant actual"));
 
@@ -137,6 +190,7 @@ public class ExpedienteService {
     @Transactional
     public void revokePermission(OmegaPrincipal principal, UUID expedienteId, UUID userId) {
         authorizationService.requirePermissionManagementAccess(principal, expedienteId);
+        if (mfaPolicy != null) mfaPolicy.requireRecentMfaIfOrganizationalLegal(principal);
         ExpedientePermissionEntity permission = permissionRepository
                 .findByTenantIdAndExpedienteIdAndUserId(principal.tenantId(), expedienteId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Permiso no encontrado"));
@@ -159,6 +213,7 @@ public class ExpedienteService {
     @Transactional
     public void deleteExpediente(OmegaPrincipal principal, UUID expedienteId) {
         ExpedienteEntity expediente = authorizationService.requireWriteAccess(principal, expedienteId);
+        if (mfaPolicy != null) mfaPolicy.requireRecentMfaIfOrganizationalLegal(principal);
         List<DocumentEntity> storedDocs = documentRepository
                 .findAllByTenantIdAndExpedienteIdOrderByCreatedAtDesc(principal.tenantId(), expedienteId)
                 .stream()
@@ -185,7 +240,12 @@ public class ExpedienteService {
                 entity.getOwnerUserId(),
                 entity.getTitle(),
                 entity.getClassification(),
-                entity.getCreatedAt()
+                entity.getCreatedAt(),
+                entity.getClientName(),
+                entity.getCounterpartyName(),
+                entity.getCourtName(),
+                entity.getProcessType(),
+                entity.getCaseStage()
         );
     }
 

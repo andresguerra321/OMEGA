@@ -24,6 +24,7 @@ import com.omega.platform.web.dto.AuthDtos.PasswordResetResponse;
 import com.omega.platform.web.dto.AuthDtos.PrincipalMeResponse;
 import com.omega.platform.web.dto.AuthDtos.RegisterAccountRequest;
 import com.omega.platform.web.dto.AuthDtos.RegisterTenantRequest;
+import com.omega.platform.web.dto.AuthDtos.SwitchWorkspaceRequest;
 import com.omega.platform.web.dto.AuthDtos.UserSummaryResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -207,14 +208,8 @@ public class AuthController {
                 ? authService.login(request, httpServletRequest.getRemoteAddr(), trustedDeviceToken)
                 : authService.login(request, httpServletRequest.getRemoteAddr());
         attachSessionCookieIfAvailable(httpServletRequest, httpServletResponse, response);
-        if (sessionCookieHelper != null && response != null && !response.mfaRequired() && response.userId() != null) {
-            if (Boolean.FALSE.equals(request.rememberMe())) {
-                sessionCookieHelper.clearTrustedDeviceCookie(httpServletRequest, httpServletResponse);
-            } else {
-                String renewed = authService.issueTrustedDeviceToken(response.userId(), TRUSTED_DEVICE_TTL_SECONDS);
-                sessionCookieHelper.attachTrustedDeviceCookie(
-                        httpServletRequest, httpServletResponse, renewed, TRUSTED_DEVICE_TTL_SECONDS);
-            }
+        if (sessionCookieHelper != null && response != null && !response.mfaRequired() && Boolean.FALSE.equals(request.rememberMe())) {
+            sessionCookieHelper.clearTrustedDeviceCookie(httpServletRequest, httpServletResponse);
         }
         return response;
     }
@@ -245,6 +240,19 @@ public class AuthController {
     @GetMapping("/me")
     public PrincipalMeResponse me(@AuthenticationPrincipal OmegaPrincipal principal) {
         return authService.resolveCurrentPrincipal(principal);
+    }
+
+    @PostMapping("/switch-workspace")
+    public AuthTokenResponse switchWorkspace(
+            @AuthenticationPrincipal OmegaPrincipal principal,
+            @Valid @RequestBody SwitchWorkspaceRequest request,
+            HttpServletRequest httpServletRequest,
+            HttpServletResponse httpServletResponse
+    ) {
+        String ip = httpServletRequest != null ? httpServletRequest.getRemoteAddr() : "unknown";
+        AuthTokenResponse response = authService.switchWorkspace(principal, request, ip);
+        attachSessionCookieIfAvailable(httpServletRequest, httpServletResponse, response);
+        return response;
     }
 
     @PostMapping("/password-reset/request")
@@ -365,7 +373,16 @@ public class AuthController {
     public MfaActivationResponse confirmEmailMfaSetup(
             @AuthenticationPrincipal OmegaPrincipal principal,
             @Valid @RequestBody MfaCodeRequest request) {
-        return requireTwoFactorService().confirmEmailSetup(principal.userId(), request.code());
+        String userKey = principal.userId().toString();
+        recoveryLimiter.assertScopedAllowed("mfa-email-confirm-user", userKey, 5);
+        try {
+            MfaActivationResponse result = requireTwoFactorService().confirmEmailSetup(principal.userId(), request.code());
+            recoveryLimiter.resetScoped("mfa-email-confirm-user", userKey);
+            return result;
+        } catch (org.springframework.security.authentication.BadCredentialsException ex) {
+            recoveryLimiter.recordScopedFailure("mfa-email-confirm-user", userKey, 5);
+            throw ex;
+        }
     }
 
     @PostMapping("/mfa/disable")

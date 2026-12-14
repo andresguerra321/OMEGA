@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -94,6 +95,22 @@ public class GitHubAppIntegrationService {
             String userAccessToken,
             String accountLogin
     ) {
+        return completeLink(tenantId, userId, stateToken, installationId, userAccessToken, accountLogin, false);
+    }
+
+    @Transactional
+    public InstallationView completeBrowserLink(
+            UUID tenantId, UUID userId, String stateToken, long installationId, String userAccessToken
+    ) {
+        return completeLink(tenantId, userId, stateToken, installationId, userAccessToken, null, true);
+    }
+
+    @Transactional
+    public void verifyPendingLink(UUID tenantId, UUID userId, String stateToken) {
+        pendingLink(tenantId, userId, stateToken);
+    }
+
+    private GitHubOAuthStateEntity pendingLink(UUID tenantId, UUID userId, String stateToken) {
         if (stateToken == null || stateToken.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El parámetro state es obligatorio");
         }
@@ -101,14 +118,24 @@ public class GitHubAppIntegrationService {
                 .findByStateTokenAndTenantIdAndUserId(stateToken.trim(), tenantId, userId)
                 .orElseThrow(() -> new AccessDeniedException("State inválido o no pertenece a tu sesión/tenant"));
 
-        Instant now = Instant.now();
-        if (state.getUsedAt() != null || !state.getExpiresAt().isAfter(now)) {
+        if (state.getUsedAt() != null || !state.getExpiresAt().isAfter(Instant.now())) {
             throw new AccessDeniedException("El state ya fue utilizado o expiró");
         }
+        return state;
+    }
+
+    private InstallationView completeLink(UUID tenantId, UUID userId, String stateToken, long installationId,
+                                          String userAccessToken, String accountLogin, boolean browserLink) {
+        GitHubOAuthStateEntity state = pendingLink(tenantId, userId, stateToken);
+        Instant now = Instant.now();
         state.setUsedAt(now);
         stateRepository.save(state);
 
-        if (!gitHubApiClient.userHasInstallationAccess(userAccessToken, installationId)) {
+        String verifiedAccount = browserLink
+                ? gitHubApiClient.userInstallationAccount(userAccessToken, installationId)
+                        .orElseThrow(() -> new AccessDeniedException("Tu cuenta de GitHub no tiene acceso a esta instalación."))
+                : accountLogin;
+        if (!browserLink && !gitHubApiClient.userHasInstallationAccess(userAccessToken, installationId)) {
             throw new AccessDeniedException("El usuario autenticado no tiene acceso a esta instalación de GitHub App");
         }
 
@@ -121,13 +148,13 @@ public class GitHubAppIntegrationService {
 
         GitHubAppInstallationEntity entity = installationRepository.findByTenantId(tenantId)
                 .orElseGet(() -> new GitHubAppInstallationEntity(
-                        UUID.randomUUID(), tenantId, installationId, accountLogin, "[]", userId, now));
+                        UUID.randomUUID(), tenantId, installationId, verifiedAccount, "[]", userId, now));
         if (entity.getInstallationId() != installationId) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "El tenant ya tiene otra instalación vinculada; desvincúlala primero");
         }
-        entity.setAccountLogin(accountLogin);
+        entity.setAccountLogin(verifiedAccount);
         entity.setSuspendedAt(null);
         entity.setUpdatedAt(now);
         installationRepository.save(entity);
@@ -141,12 +168,14 @@ public class GitHubAppIntegrationService {
                 Map.of("accountLogin", entity.getAccountLogin())
         );
 
-        return toView(entity);
+        return toView(entity, null);
     }
 
     @Transactional(readOnly = true)
     public Optional<InstallationView> getInstallationStatus(UUID tenantId) {
-        return installationRepository.findByTenantId(tenantId).map(this::toView);
+        return installationRepository.findByTenantId(tenantId).map(entity ->
+                toView(entity, entity.getSuspendedAt() == null
+                        && gitHubApiClient.installationCanWriteChecks(entity.getInstallationId())));
     }
 
     @Transactional
@@ -191,17 +220,31 @@ public class GitHubAppIntegrationService {
             return false;
         }
 
-        final String safeDeliveryId = deliveryId.trim();
-        CompletableFuture.runAsync(() -> {
-            try {
-                processWebhookPayload(rawBody, safeEvent);
-                deliveryRepository.markProcessed(safeDeliveryId);
-            } catch (Exception ex) {
-                deliveryRepository.markFailed(safeDeliveryId);
-                log.error("Alerta webhook GitHub FAILED ({} / {}): {}", safeDeliveryId, safeEvent, ex.getClass().getSimpleName());
-            }
-        });
+        scheduleDelivery(deliveryId.trim(), rawBody, safeEvent);
         return true;
+    }
+
+    private void scheduleDelivery(String deliveryId, byte[] rawBody, String eventType) {
+        CompletableFuture.completedFuture(null)
+                .thenComposeAsync(ignored -> processWebhookPayload(rawBody, eventType))
+                .whenComplete((ignored, error) -> {
+                    if (error == null) {
+                        deliveryRepository.markProcessed(deliveryId);
+                    } else {
+                        Throwable failure = error instanceof CompletionException ? error.getCause() : error;
+                        if (failure instanceof GitHubPullRequestScannerService.PublicationFailure) {
+                            deliveryRepository.markPublicationFailed(deliveryId);
+                        } else {
+                            deliveryRepository.markFailed(deliveryId);
+                        }
+                        String safeDeliveryId = deliveryId == null ? "unknown" : deliveryId.replace('\r', '_').replace('\n', '_');
+                        String safeEventType = eventType == null ? "unknown" : eventType.replace('\r', '_').replace('\n', '_');
+                        log.error("Entrega GitHub fallida ({} / {}): {}",
+                                safeDeliveryId,
+                                safeEventType,
+                                failure.getClass().getSimpleName());
+                    }
+                });
     }
 
     /**
@@ -217,26 +260,19 @@ public class GitHubAppIntegrationService {
             if (!deliveryRepository.tryRecordDelivery(rec.deliveryId(), DELIVERY_RETENTION_HOURS)) {
                 continue;
             }
-            try {
-                byte[] bytes = rec.payloadJson().getBytes(StandardCharsets.UTF_8);
-                processWebhookPayload(bytes, rec.eventType() != null ? rec.eventType() : "");
-                deliveryRepository.markProcessed(rec.deliveryId());
-            } catch (Exception ex) {
-                deliveryRepository.markFailed(rec.deliveryId());
-                log.error("ALERTA reconciliación webhook GitHub FAILED (delivery={}, retry={}): {}",
-                        rec.deliveryId(), rec.retryCount() + 1, ex.getClass().getSimpleName());
-            }
+            scheduleDelivery(rec.deliveryId(), rec.payloadJson().getBytes(StandardCharsets.UTF_8),
+                    rec.eventType() != null ? rec.eventType() : "");
         }
     }
 
     @Transactional
-    public void processWebhookPayload(byte[] rawBody, String eventType) {
+    public CompletableFuture<Void> processWebhookPayload(byte[] rawBody, String eventType) {
         try {
             Map<String, Object> payload = objectMapper.readValue(rawBody, new TypeReference<>() {});
             String action = String.valueOf(payload.getOrDefault("action", ""));
             Object installObj = payload.get("installation");
             if (!(installObj instanceof Map<?, ?> installMap) || !(installMap.get("id") instanceof Number numId)) {
-                return;
+                return CompletableFuture.completedFuture(null);
             }
             long installationId = numId.longValue();
 
@@ -245,8 +281,9 @@ public class GitHubAppIntegrationService {
             } else if ("installation_repositories".equals(eventType)) {
                 handleInstallationRepositoriesEvent(installationId, payload);
             } else if ("pull_request".equals(eventType) && prScannerService != null) {
-                prScannerService.submitPullRequestWebhook(installationId, payload);
+                return prScannerService.submitPullRequestWebhook(installationId, payload);
             }
+            return CompletableFuture.completedFuture(null);
         } catch (Exception ex) {
             log.warn("Error procesando webhook GitHub ({}): {}", eventType, ex.getClass().getSimpleName());
             throw new IllegalStateException("Fallo procesando payload de webhook GitHub", ex);
@@ -335,14 +372,16 @@ public class GitHubAppIntegrationService {
         }
     }
 
-    private InstallationView toView(GitHubAppInstallationEntity e) {
+    private InstallationView toView(GitHubAppInstallationEntity e, Boolean checksPermissionGranted) {
         return new InstallationView(
                 e.getId(),
                 e.getInstallationId(),
                 e.getAccountLogin(),
                 parseRepos(e.getSelectedReposJson()),
                 e.getSuspendedAt(),
-                e.getUpdatedAt()
+                e.getUpdatedAt(),
+                prScannerService != null && prScannerService.checkRunsEnabled(),
+                checksPermissionGranted
         );
     }
 
@@ -355,7 +394,9 @@ public class GitHubAppIntegrationService {
             String accountLogin,
             List<String> selectedRepositories,
             Instant suspendedAt,
-            Instant updatedAt
+            Instant updatedAt,
+            boolean checksEnabled,
+            Boolean checksPermissionGranted
     ) {
     }
 }

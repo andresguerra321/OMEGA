@@ -4,6 +4,16 @@
 
 Todas las entregas relevantes de arquitectura, seguridad y calidad verificada del proyecto se registran aquí siguiendo versionado semántico.
 
+## [2.3.0] — En preparación
+
+### Seguridad de Código
+
+- Auditoría estática de workflows de GitHub Actions, Dockerfiles, código fuente y configuraciones de agentes de IA y MCP.
+- Revisión de dependencias por pull request con comentario saneado y Check Run opcional según la política del equipo.
+- Verificación puntual con `omega check`, plantilla de pre-commit y ejemplo de CI con SARIF.
+
+[Notas de la versión en preparación](.github/release-notes/v2.3.0.md).
+
 ## [2.0.7] - 2026-11-19
 
 ### Autenticación obligatoria y SMTP verificado

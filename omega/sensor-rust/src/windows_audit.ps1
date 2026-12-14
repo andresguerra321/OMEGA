@@ -32,7 +32,12 @@ Read-AuditSection 'startup_items' {
 }
 try {
     $defender = Get-MpComputerStatus -ErrorAction Stop
-    $audit.host.defender_realtime = [bool]$defender.RealTimeProtectionEnabled
+    if ($null -ne $defender.RealTimeProtectionEnabled) {
+        $audit.host.defender_realtime = [bool]$defender.RealTimeProtectionEnabled
+    }
+    if ($null -ne $defender.IsTamperProtected) {
+        $audit.host.defender_tamper_protected = [bool]$defender.IsTamperProtected
+    }
     $audit.collection_status.defender = 'available'
 } catch { $audit.collection_status.defender = 'unavailable' }
 try {

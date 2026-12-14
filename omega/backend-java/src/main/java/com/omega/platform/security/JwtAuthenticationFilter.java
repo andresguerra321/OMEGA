@@ -1,6 +1,5 @@
 package com.omega.platform.security;
 
-import com.omega.platform.domain.UserEntity;
 import com.omega.platform.repository.UserRepository;
 import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
@@ -31,6 +30,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private static final Set<String> PUBLIC_AUTH_PATHS = Set.of(
             "/actuator/health",
             "/api/v1/auth/config",
+            "/api/v1/auth/google/config",
+            "/api/v1/auth/google/start",
+            "/api/v1/auth/google/finish",
+            "/api/v1/auth/google/desktop/start",
+            "/api/v1/auth/google/desktop/relay",
+            "/api/v1/auth/google/desktop/finish",
             "/api/v1/public/commercial",
             "/api/v1/auth/csrf",
             "/api/v1/auth/login",
@@ -90,12 +95,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
 
             JwtService.ParsedJwtClaims claims = jwtService.parseAndValidate(token);
-            Optional<UserEntity> activeUser = userRepository.findActiveUserInActiveTenant(
-                    claims.userId(),
-                    claims.tenantId()
-            );
+            Optional<UserRepository.AuthenticatedWorkspaceMember> activeMember =
+                    userRepository.findActiveWorkspaceMember(
+                            claims.userId(),
+                            claims.tenantId()
+                    );
 
-            if (activeUser.isEmpty()) {
+            if (activeMember.isEmpty()) {
                 SecurityContextHolder.clearContext();
                 if (isPublicAuthPath) {
                     filterChain.doFilter(request, response);
@@ -109,13 +115,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 return;
             }
 
-            UserEntity user = activeUser.get();
+            UserRepository.AuthenticatedWorkspaceMember member = activeMember.get();
             OmegaPrincipal principal = new OmegaPrincipal(
-                    user.getId(),
-                    user.getTenantId(),
-                    user.getEmail(),
-                    user.getRole(),
-                    user.isActive()
+                    member.getUserId(),
+                    member.getTenantId(),
+                    member.getEmail(),
+                    member.getRole(),
+                    member.isActive(),
+                    claims.mfaAt()
             );
 
             UsernamePasswordAuthenticationToken authentication =
@@ -123,7 +130,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
 
             SecurityContextHolder.getContext().setAuthentication(authentication);
-            TenantContext.set(new TenantScope(principal.tenantId(), principal.userId(), principal.role()));
+            TenantContext.set(new TenantScope(principal.tenantId(), principal.userId(), principal.role(), principal.mfaAt()));
 
             filterChain.doFilter(request, response);
         } catch (JwtException ex) {

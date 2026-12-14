@@ -29,7 +29,7 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
       assert.equal(labels.some(label => label?.startsWith('Amenazas')), profile !== 'LEGAL');
       assert.equal(labels.some(label => label?.startsWith('Cuenta')), true);
       assert.equal(labels.some(label => label?.startsWith('CLI')), false);
-      assert.equal(labels.some(label => label?.startsWith('Seguridad')), false);
+      assert.equal(labels.some(label => label?.startsWith('Seguridad')), profile === 'LEGAL');
       if (profile === 'LEGAL') assert.match(html, /aria-current="page"/);
       dom.window.close();
     }
@@ -59,6 +59,10 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
     assert.match(document.querySelector('[aria-busy="true"]').textContent, /Cargando/);
     await act(async () => finishRequest(json(emptyPage)));
     assert.match(document.body.textContent, /No hay expedientes para mostrar/);
+    const summaries = [...document.querySelectorAll('summary')];
+    for (const label of ['Uso de IA en documentos', 'Filtros y orden', 'Buscar dentro de los documentos', 'Cómo empezar']) {
+      assert.equal(summaries.find(item => item.textContent.includes(label)).parentElement.open, false);
+    }
     await act(async () => findButton('Nuevo expediente').click());
     assert.equal(document.querySelector('[role="dialog"] input'), document.activeElement);
     await act(async () => findButton('Cancelar').click());
@@ -68,11 +72,13 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
     await act(async () => root.render(createElement(ExpedientesPanel, { key: 'otro-tenant' })));
     assert.match(document.querySelector('ul').textContent, /Caso sintético/);
     assert.match(document.body.textContent, /no ofrece asesoría legal/);
-    assert.match(document.body.textContent, /Se queda en tu equipo/);
-    assert.match(document.body.textContent, /Sale a: Groq/);
+    assert.match(document.body.textContent, /Se procesa en la instalación de OMEGA/);
+    assert.match(document.body.textContent, /Se envía a Groq/);
     globalThis.fetch = async url => String(url).endsWith('/policy') ? json(policy) : String(url).endsWith('/metadata') ? json(synthetic) : json(emptyPage);
     await act(async () => findButton('Caso sintético').click());
-    assert.equal(document.querySelectorAll('[role="tab"]').length, 6);
+    assert.equal(document.querySelectorAll('[role="tab"]').length, 8);
+    assert.ok(document.getElementById('legal-tab-security'));
+    assert.ok(document.getElementById('legal-tab-matrix'));
     assert.ok(document.getElementById('legal-tab-timeline'));
     assert.match(document.body.textContent, /aún no tiene documentos/);
     await act(async () => document.querySelector('[role="tab"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
@@ -85,6 +91,8 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
       return String(url).endsWith('/policy') ? json(policy) : json(emptyPage);
     };
     await act(async () => root.render(createElement(ExpedientesPanel, { key: 'admin' })));
+    assert.match(document.body.textContent, /Aprobación pendiente/);
+    await act(async () => [...document.querySelectorAll('summary')].find(item => item.textContent.includes('Uso de IA en documentos')).click());
     await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent.includes('Acepto')).click());
     assert.equal(acceptedHash, policy.fingerprint);
     assert.match(document.body.textContent, /Política aceptada/);

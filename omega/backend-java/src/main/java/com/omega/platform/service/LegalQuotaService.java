@@ -264,6 +264,55 @@ public class LegalQuotaService {
         });
     }
 
+    @org.springframework.beans.factory.annotation.Value("${omega.legal.conflict-rate-limit-per-minute:30}")
+    private int conflictRateLimitPerMinute = 30;
+
+    @org.springframework.beans.factory.annotation.Value("${omega.legal.desk-security-rate-limit-per-minute:20}")
+    private int deskSecurityRateLimitPerMinute = 20;
+
+    private final ConcurrentHashMap<UUID, Deque<Instant>> fallbackDeskSecurityWindows = new ConcurrentHashMap<>();
+
+    /** Límite por usuario (no por espacio) para consultas de conflicto; excedido devuelve 429. */
+    public void checkConflictSearchRate(OmegaPrincipal principal) {
+        if (principal == null || jdbc == null) return;
+        String bucket = "CONFLICT:" + principal.userId();
+        int limit = Math.max(1, conflictRateLimitPerMinute);
+        runRequiresNew(() -> {
+            lockTenantQuota(principal.tenantId(), bucket);
+            Instant windowMinute = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+            consumePersistentRateBucket(principal.tenantId(), bucket, windowMinute, limit,
+                    "Demasiadas verificaciones de conflicto seguidas. Espera un minuto e inténtalo de nuevo.");
+            return null;
+        });
+    }
+
+    /** Límite por usuario para inspecciones efímeras en Seguridad del Despacho (L2); excedido devuelve 429. */
+    public void checkDeskSecurityRate(OmegaPrincipal principal) {
+        if (principal == null) return;
+        int limit = Math.max(1, deskSecurityRateLimitPerMinute);
+        if (jdbc == null) {
+            Instant now = Instant.now();
+            Deque<Instant> window = fallbackDeskSecurityWindows.computeIfAbsent(principal.userId(), k -> new ArrayDeque<>());
+            synchronized (window) {
+                pruneWindow(window, now);
+                if (window.size() >= limit) {
+                    throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                            "Demasiadas inspecciones seguidas en Seguridad del Despacho. Espera un minuto e inténtalo de nuevo.");
+                }
+                window.addLast(now);
+            }
+            return;
+        }
+        String bucket = "DESK_SEC:" + principal.userId();
+        runRequiresNew(() -> {
+            lockTenantQuota(principal.tenantId(), bucket);
+            Instant windowMinute = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+            consumePersistentRateBucket(principal.tenantId(), bucket, windowMinute, limit,
+                    "Demasiadas inspecciones seguidas en Seguridad del Despacho. Espera un minuto e inténtalo de nuevo.");
+            return null;
+        });
+    }
+
     @Transactional(readOnly = true)
     public List<AdminDocumentIssueView> listAdminDocumentIssues(OmegaPrincipal principal) {
         if (principal.role() != Role.ADMIN) {

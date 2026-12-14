@@ -45,12 +45,19 @@ public class LegalCaseController {
     public CaseView create(@AuthenticationPrincipal OmegaPrincipal actor,@Valid @RequestBody UpdateCase request) {
         return service.create(actor,request);
     }
+    @GetMapping("/suggested-stages")
+    public java.util.Map<String, java.util.List<String>> suggestedStages() {
+        return LegalCaseService.SUGGESTED_STAGES;
+    }
+
     @GetMapping("/page")
     public PageView<CaseView> list(@AuthenticationPrincipal OmegaPrincipal actor,
             @RequestParam(defaultValue="0") int page, @RequestParam(defaultValue="20") int size,
             @RequestParam(defaultValue="") String search, @RequestParam(required=false) ExpedienteStatus status,
-            @RequestParam(required=false) ClassificationLevel classification, @RequestParam(defaultValue="updated") String order) {
-        return service.list(actor,page,size,search,status,classification,order);
+            @RequestParam(required=false) ClassificationLevel classification, @RequestParam(defaultValue="updated") String order,
+            @RequestParam(required=false) String processType, @RequestParam(required=false) String caseStage,
+            @RequestParam(required=false) String courtName, @RequestParam(required=false) String party) {
+        return service.list(actor,page,size,search,status,classification,order,processType,caseStage,courtName,party);
     }
     @GetMapping("/{id}/metadata")
     public CaseView metadata(@AuthenticationPrincipal OmegaPrincipal actor,@PathVariable UUID id) { return service.metadata(actor,id); }

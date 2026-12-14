@@ -20,7 +20,7 @@ def _make_sample_repo(tmp_path: Path, *, malicious: bool = False) -> Path:
     (tmp_path / ".gitignore").write_text("dist/\n*.log\n!important.log\n", encoding="utf-8")
     (tmp_path / ".env").write_text("SECRET=123\n", encoding="utf-8")
     (tmp_path / ".env.production").write_text("PROD_SECRET=456\n", encoding="utf-8")
-    (tmp_path / "private.pem").write_text("-----BEGIN PRIVATE KEY-----\n", encoding="utf-8")
+    (tmp_path / "private.pem").write_text("-----BEGIN " + "PRIVATE KEY-----\n", encoding="utf-8")
     (tmp_path / "app.log").write_text("debug log\n", encoding="utf-8")
     (tmp_path / "important.log").write_text("keep me\n", encoding="utf-8")
     (tmp_path / "dist").mkdir()
@@ -216,3 +216,25 @@ def test_terminal_renderer_ascii_fallback_and_no_color(monkeypatch: pytest.Monke
     ui.step("Paquete verificado")
     assert "[OK] Paquete verificado" in buf.getvalue()
     assert "\x1b[" not in buf.getvalue()
+
+
+def test_check_command_offline_json_and_fail_on_exit_codes():
+    out = io.StringIO()
+    err = io.StringIO()
+    code = omega_cli.main(["check", "npm:lodash@4.17.21", "--offline", "--json"], stdout=out, stderr=err)
+    assert code == omega_cli.EXIT_CLEAN
+    data = json.loads(out.getvalue())
+    assert data["purl"] == "pkg:npm/lodash@4.17.21"
+    assert data["findings"] == []
+
+    out2 = io.StringIO()
+    code2 = omega_cli.main(
+        ["check", "npm:lodahs@1.0.0", "--offline", "--fail-on", "HIGH"], stdout=out2, stderr=io.StringIO()
+    )
+    assert code2 == omega_cli.EXIT_FINDINGS
+    assert "PKG-TYPOSQUAT-01" in out2.getvalue()
+
+    err3 = io.StringIO()
+    code3 = omega_cli.main(["check", "lodash", "--offline"], stdout=io.StringIO(), stderr=err3)
+    assert code3 == omega_cli.EXIT_USAGE
+    assert "Formato inválido" in err3.getvalue()

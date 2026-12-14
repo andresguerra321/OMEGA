@@ -10,12 +10,14 @@ import {
   PackageSearch,
   Radar,
   Settings,
+  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { resolveVisibleNavItems } from '../lib/useTenantProfileConfig';
 
 const NAV_ITEMS = [
   { id: 'expedientes', label: 'Expedientes', ariaLabel: 'Expedientes', icon: FolderOpen },
+  { id: 'seguridad_despacho', label: 'Seguridad del Despacho', ariaLabel: 'Seguridad del Despacho — inspección efímera de adjuntos y enlaces', icon: ShieldCheck },
   { id: 'inicio', label: 'Inicio', ariaLabel: 'Inicio', icon: Home },
   { id: 'equipo', label: 'Equipos', ariaLabel: 'Equipos — revisar mi dispositivo', icon: Laptop },
   { id: 'exposicion', label: 'Enlaces y OSINT', ariaLabel: 'Enlaces, dominios y correos — verificación y OSINT', icon: Radar },

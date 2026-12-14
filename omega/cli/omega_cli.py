@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 from typing import Any
@@ -17,13 +18,14 @@ import urllib.request
 import uuid
 
 # Permitir importar sarif_exporter y repo_scanner sin duplicar lógica
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-_API_DIR = _REPO_ROOT / "api"
-if str(_API_DIR) not in sys.path:
-    sys.path.insert(0, str(_API_DIR))
+_CLI_DIR = Path(__file__).resolve().parent
+for _module_dir in (_CLI_DIR, _CLI_DIR.parent / "api"):
+    if str(_module_dir) not in sys.path:
+        sys.path.insert(0, str(_module_dir))
 
 from sarif_exporter import sanitize_untrusted_text, scan_status_to_sarif  # noqa: E402
 from terminal_ui import TerminalRenderer  # noqa: E402
+from remediation import configure_parser as configure_remediation, propose  # noqa: E402
 
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
@@ -245,8 +247,10 @@ class _OfflineNoopRegistryClient:
         return None
 
 
-def run_offline_scan(archive_bytes: bytes) -> dict[str, Any]:
-    from repo_scanner import scan_archive_bytes  # noqa: E402
+def run_offline_scan(
+    archive_bytes: bytes, *, history_root: Path | None = None, history_commits: int = 100,
+) -> dict[str, Any]:
+    from repo_scanner import compute_explainable_score, scan_archive_bytes  # noqa: E402
 
     status = scan_archive_bytes(
         "repo.tar.gz",
@@ -258,8 +262,82 @@ def run_offline_scan(archive_bytes: bytes) -> dict[str, Any]:
     limitations.append(
         "Modo --offline: solo detectores estáticos locales; sin consultas a registries ni advisories externos."
     )
+    if history_root is not None:
+        from git_history import scan_git_history
+
+        findings, history_limits = scan_git_history(history_root, history_commits)
+        limitations.extend(history_limits)
+        if findings:
+            all_findings = [*status.findings, *findings]
+            data["findings"] = [finding.model_dump() for finding in all_findings]
+            data["score"], data["score_breakdown"] = compute_explainable_score(all_findings)
+            data["summary"] = f"Se detectaron {len(all_findings)} señales en el repositorio y su historial."
     data["limitations"] = limitations
     return data
+
+
+def run_check_command(args: argparse.Namespace, out_stream, ui: TerminalRenderer, ui_err: TerminalRenderer) -> int:
+    """`omega check <ecosistema>:<paquete>@<versión>` con caché 300 s y timeout 5 s."""
+    from dependency_delta import check_package_spec  # noqa: E402
+
+    try:
+        result = check_package_spec(args.spec, offline=bool(args.offline))
+    except ValueError as exc:
+        ui_err.error(sanitize_untrusted_text(str(exc)))
+        return EXIT_USAGE
+
+    if args.json:
+        out_stream.write(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
+    else:
+        label = f"{result['ecosystem']}:{result['name']}" + (f"@{result['version']}" if result["version"] else "")
+        out_stream.write(f"{sanitize_untrusted_text(label)}\n")
+        if registry := result.get("registry"):
+            if registry["declared_license"]:
+                out_stream.write(f"Licencia declarada: {sanitize_untrusted_text(registry['declared_license'])}\n")
+            if registry["attestations_declared"]:
+                out_stream.write("El registro declara atestaciones de distribución.\n")
+        ui.render_scan_result(result, sanitizer=sanitize_untrusted_text)
+
+    if args.fail_on:
+        threshold = SEVERITY_ORDER[args.fail_on]
+        for finding in result.get("findings") or []:
+            if SEVERITY_ORDER.get(str(finding.get("severity") or "LOW").upper(), 1) >= threshold:
+                return EXIT_FINDINGS
+    return EXIT_CLEAN
+
+
+def run_verify_dossier_command(args: argparse.Namespace, out_stream, ui: TerminalRenderer, ui_err: TerminalRenderer) -> int:
+    """`omega verify-dossier <archivo.json>` — verificación técnica offline sin conexión."""
+    from dossier_verifier import verify_dossier_file  # noqa: E402
+
+    target = Path(args.dossier_path).resolve()
+    if not target.is_file():
+        ui_err.error(f"El archivo de dossier no existe: {args.dossier_path}")
+        return EXIT_USAGE
+    try:
+        report = verify_dossier_file(target)
+    except Exception as exc:
+        ui_err.error(f"No se pudo verificar el dossier: {sanitize_untrusted_text(str(exc))}")
+        return EXIT_USAGE
+
+    if args.json:
+        out_stream.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    else:
+        status_label = "ÍNTEGRO (sin señales de alteración)" if report["valid"] else "ALTERADO O INCONSISTENTE"
+        ui.summary_box(
+            "OMEGA · Verificación de Dossier",
+            [
+                ("Esquema", str(report["schemaVersion"])),
+                ("Estado", status_label),
+                ("Hash paquete", "OK" if report["packageHashValid"] else "NO COINCIDE"),
+                ("Cadena custodia", f"{'OK' if report['chainValid'] else 'INCONSISTENTE'} ({report['entriesChecked']} entradas)"),
+            ],
+        )
+        for issue in report["issues"]:
+            ui.warn(sanitize_untrusted_text(issue))
+        out_stream.write(f"\n{report['disclaimer']}\n")
+
+    return EXIT_CLEAN if report["valid"] else EXIT_FINDINGS
 
 
 def _resolve_token(args: argparse.Namespace, ui_err: TerminalRenderer) -> str | None:
@@ -281,10 +359,17 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
 
     scan_p = sub.add_parser("scan", help="Empaqueta y analiza un repositorio de forma estática")
     scan_p.add_argument("path", help="Ruta al directorio del repositorio")
-    scan_p.add_argument("--url", default="http://127.0.0.1:8080", help="URL base del backend OMEGA")
+    scan_p.add_argument(
+        "--url", default=os.getenv("OMEGA_URL") or "http://127.0.0.1:8080",
+        help="URL base del backend OMEGA (también se admite OMEGA_URL)",
+    )
     scan_p.add_argument("--token", default="", help="Token de API (preferir OMEGA_API_TOKEN o --token-stdin)")
     scan_p.add_argument("--token-stdin", action="store_true", help="Leer el token de API desde stdin")
     scan_p.add_argument("--offline", action="store_true", help="Ejecutar solo detectores locales sin red")
+    scan_p.add_argument(
+        "--git-history", type=int, metavar="COMMITS",
+        help="Revisar credenciales en los últimos 1 a 500 commits de HEAD en modo --offline",
+    )
     scan_p.add_argument("--format", choices=["text", "json", "sarif"], default="text", help="Formato de salida")
     scan_p.add_argument("--output", default="", help="Escribir salida a archivo en lugar de stdout")
     scan_p.add_argument(
@@ -298,11 +383,62 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
     scan_p.add_argument("--project", default="", help="Nombre o slug del proyecto en OMEGA al que asociar el escaneo")
     scan_p.add_argument("--project-id", default="", help="UUID del proyecto en OMEGA al que asociar el escaneo")
 
+    check_p = sub.add_parser("check", help="Verifica un paquete puntual: <ecosistema>:<paquete>@<versión>")
+    check_p.add_argument("spec", help="Ej. npm:lodash@4.17.21, pypi:requests@2.32.3, npm:@scope/pkg@1.0.0")
+    check_p.add_argument("--json", action="store_true", help="Salida JSON")
+    check_p.add_argument("--offline", action="store_true", help="Sin consultas a registries externos")
+    check_p.add_argument(
+        "--fail-on",
+        choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        default="",
+        help="Fallar (código 1) si hay señales con severidad >= umbral",
+    )
+    configure_remediation(sub.add_parser("remediate", help="Prepara un parche revisable o un PR borrador"))
+    notify_p = sub.add_parser("notify", help="Envía un resumen agregado de un informe local a un destino elegido")
+    notify_p.add_argument("channel", choices=("slack", "teams", "jira", "github"))
+    notify_p.add_argument("report", help="Archivo JSON generado por omega scan")
+    notify_p.add_argument("--repository", help="Repositorio de destino para GitHub")
+    verify_p = sub.add_parser(
+        "verify-dossier",
+        help="Verifica offline la integridad SHA-256 y la cadena de custodia de un dossier JSON de OMEGA",
+    )
+    verify_p.add_argument("dossier_path", help="Ruta al archivo JSON del dossier exportado (v2/v3)")
+    verify_p.add_argument("--json", action="store_true", help="Salida JSON")
+
     args = parser.parse_args(argv)
     out_stream = stdout or sys.stdout
     err_stream = stderr or sys.stderr
     ui = TerminalRenderer(out_stream)
     ui_err = TerminalRenderer(err_stream)
+
+    if args.command == "check":
+        return run_check_command(args, out_stream, ui, ui_err)
+
+    if args.command == "verify-dossier":
+        return run_verify_dossier_command(args, out_stream, ui, ui_err)
+
+    if args.command == "remediate":
+        try:
+            out_stream.write(propose(args))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            ui_err.error(sanitize_untrusted_text(str(exc)))
+            return EXIT_USAGE
+        return EXIT_CLEAN
+
+    if args.command == "notify":
+        from notifications import notify
+
+        try:
+            notify(args)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            ui_err.error(sanitize_untrusted_text(str(exc)))
+            return EXIT_USAGE
+        out_stream.write("Resumen enviado.\n")
+        return EXIT_CLEAN
+
+    if args.git_history is not None and (not args.offline or not 1 <= args.git_history <= 500):
+        ui_err.error("--git-history requiere --offline y un número de commits entre 1 y 500.")
+        return EXIT_USAGE
 
     target = Path(args.path).resolve()
     if not target.is_dir():
@@ -330,7 +466,14 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
         return EXIT_CLEAN
 
     if args.offline:
-        result = run_offline_scan(archive_bytes)
+        try:
+            result = run_offline_scan(
+                archive_bytes, history_root=target if args.git_history is not None else None,
+                history_commits=args.git_history or 100,
+            )
+        except ValueError as exc:
+            ui_err.error(sanitize_untrusted_text(str(exc)))
+            return EXIT_LIMITS
     else:
         token = _resolve_token(args, ui_err)
         if not token:

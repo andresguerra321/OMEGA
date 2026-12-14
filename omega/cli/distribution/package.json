@@ -1,0 +1,25 @@
+{
+  "name": "@omega-security/cli",
+  "version": "2.3.0",
+  "description": "CLI de OMEGA para revisión estática de repositorios y dependencias",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/andresguerra321/OMEGA.git"
+  },
+  "bin": {
+    "omega": "omega.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "omega.cjs",
+    "omega/api",
+    "omega/cli"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

@@ -37,4 +37,48 @@ export const legalApi = {
   reviewTimelineEvent: (id, eventId, body) => apiFetch(`${casePath(id)}/timeline/${encodeURIComponent(eventId)}`, { method: 'PATCH', body }),
   adminDocumentIssues: () => apiFetch('/legal/admin/documents/issues'),
   firmSearch: (options = {}) => apiFetch(`/expedientes/search?${params(options)}`).then(page),
+  conflicts: ({ name, excludeCaseId } = {}) => apiFetch('/legal/conflicts', { method: 'POST', body: { name, excludeCaseId: excludeCaseId || null } }),
+  conflictSettings: () => apiFetch('/legal/conflicts/settings'),
+  updateConflictSettings: ethicalWallHideRestricted =>
+    apiFetch('/legal/conflicts/settings', { method: 'PUT', body: { ethicalWallHideRestricted: Boolean(ethicalWallHideRestricted) } }),
+  conflictCertificates: (expedienteId) =>
+    apiFetch(`/legal/conflicts/certificates${expedienteId ? `?${params({ expedienteId })}` : ''}`),
+  downloadConflictCertificate: certificateId =>
+    apiFetch(`/legal/conflicts/certificates/${encodeURIComponent(certificateId)}/download`),
+  parties: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties`),
+  addParty: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties`, { method: 'POST', body }),
+  removeParty: (id, partyId) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/parties/${encodeURIComponent(partyId)}`, { method: 'DELETE' }),
+  securitySummary: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/security-summary`),
+  inspectDeskFile: file => {
+    const body = new FormData();
+    body.append('file', file);
+    return apiFetch('/legal/desk-security/inspect-file', { method: 'POST', body });
+  },
+  matrix: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix`),
+  createFact: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/facts`, { method: 'POST', body }),
+  createEvidence: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/evidence`, { method: 'POST', body }),
+  linkFactEvidence: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/links`, { method: 'POST', body }),
 };
+
+export async function queryCasePartyConflicts({ clientName, counterpartyName }, excludeCaseId) {
+  const candidates = [
+    ['Cliente', (clientName || '').trim()],
+    ['Contraparte', (counterpartyName || '').trim()],
+  ].filter(([, text]) => text.length >= 4);
+  if (candidates.length === 0) return [];
+  const checks = await Promise.all(candidates.map(async ([fieldLabel, query]) => {
+    try {
+      const response = await legalApi.conflicts({ name: query, excludeCaseId });
+      if (!response || !(response.totalMatches > 0)) return null;
+      return {
+        fieldLabel,
+        totalMatches: response.totalMatches,
+        restrictedMatches: response.restrictedMatches || 0,
+        matches: Array.isArray(response.matches) ? response.matches : [],
+      };
+    } catch {
+      return null;
+    }
+  }));
+  return checks.filter(Boolean);
+}

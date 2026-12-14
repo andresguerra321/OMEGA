@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -58,7 +59,7 @@ import org.springframework.web.util.HtmlUtils;
  */
 @Service
 public class PilotOpsService {
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.beans.factory.annotation.Autowired
     private com.omega.platform.billing.AccountSeatService seats;
 
 
@@ -103,6 +104,9 @@ public class PilotOpsService {
 
     @Autowired(required = false)
     private CommercialSaasService commercialSaasService;
+
+    @Autowired
+    private TwoFactorService twoFactorService;
 
     @Autowired(required = false)
     private AlertDispatcherService alertDispatcherService;
@@ -248,6 +252,15 @@ public class PilotOpsService {
         int projectsCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_projects WHERE tenant_id = ?", tenantId);
         int tokensCount = queryInt("SELECT COUNT(*) FROM omega_rag.api_tokens WHERE tenant_id = ? AND revoked_at IS NULL", tenantId);
         int scansCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_scans WHERE tenant_id = ?", tenantId);
+        Map<String, Object> channelUsage = jdbc.queryForMap(
+                """
+                SELECT COUNT(*) FILTER (WHERE source = 'CLI') AS cli,
+                       COUNT(*) FILTER (WHERE source = 'GITHUB_ACTION') AS actions,
+                       COUNT(DISTINCT triggered_by) AS actors
+                FROM omega_rag.dev_scans
+                WHERE tenant_id = ? AND created_at >= NOW() - INTERVAL '30 days'
+                """,
+                tenantId);
         int suppressionsCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_suppressions WHERE tenant_id = ?", tenantId);
         int resolvedEventsCount = queryInt(
                 "SELECT COUNT(*) FROM omega_rag.product_telemetry_events WHERE tenant_id = ? AND event_name = 'DEV_FINDING_RESOLVED'",
@@ -306,7 +319,10 @@ public class PilotOpsService {
                         "projectsCount", projectsCount,
                         "activeApiTokens", tokensCount,
                         "scansCount", scansCount,
-                        "mitigatedFindings", totalMitigations
+                        "mitigatedFindings", totalMitigations,
+                        "cliScans30Days", ((Number) channelUsage.get("cli")).intValue(),
+                        "actionScans30Days", ((Number) channelUsage.get("actions")).intValue(),
+                        "scanActors30Days", ((Number) channelUsage.get("actors")).intValue()
                 )
         );
     }
@@ -390,16 +406,19 @@ public class PilotOpsService {
             Role targetRole
     ) {
         requireAdmin(admin);
-        if (seats != null) seats.requireAvailableSeat(admin.tenantId());
         String email = rawEmail == null ? "" : rawEmail.trim().toLowerCase(Locale.ROOT);
         if (!EMAIL_PATTERN.matcher(email).matches() || email.length() > 255) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ingresa un correo electrónico válido.");
         }
         Role role = targetRole != null ? targetRole : Role.ANALYST;
-
-        if (userRepository.existsByTenantIdAndEmailIgnoreCase(admin.tenantId(), email)) {
+        if (userRepository.findActiveMemberUserByTenantIdAndEmailIgnoreCase(admin.tenantId(), email).isPresent()
+                || userRepository.existsByTenantIdAndEmailIgnoreCase(admin.tenantId(), email)) {
             throw new ConflictException("Este correo ya pertenece al equipo actual.");
         }
+        UUID existingCanonicalId = findCanonicalUserInSameOrganization(admin.tenantId(), email)
+                .map(UserEntity::getId)
+                .orElse(null);
+        if (seats != null) seats.requireAvailableSeat(admin.tenantId(), existingCanonicalId, role);
 
         // Revocar invitaciones previas pendientes para el mismo correo en este tenant
         jdbc.update(
@@ -556,7 +575,7 @@ public class PilotOpsService {
         String tokenHash = sha256Hex(cleanToken);
         List<Map<String, Object>> rows = jdbc.queryForList(
                 """
-                SELECT id, tenant_id, email, role, expires_at, accepted_at, revoked_at
+                SELECT id, tenant_id, email, role, invited_by, expires_at, accepted_at, revoked_at
                 FROM omega_rag.tenant_invitations
                 WHERE token_hash = ?
                 FOR UPDATE
@@ -582,14 +601,83 @@ public class PilotOpsService {
             throw new BadCredentialsException("Esta invitación ya fue utilizada, revocada o expiró.");
         }
 
+        UUID invitedBy = (UUID) row.get("invited_by");
         TenantEntity tenant = tenantRepository.findByIdAndActiveTrue(tenantId)
                 .orElseThrow(() -> new BadCredentialsException("El espacio de trabajo ya no se encuentra activo."));
+
+        if (userRepository.findActiveMemberUserByTenantIdAndEmailIgnoreCase(tenantId, email).isPresent()) {
+            throw new ConflictException("Ya existe un usuario activo con este correo en el espacio actual.");
+        }
+
+        Optional<UserEntity> canonicalOpt = findCanonicalUserInSameOrganization(tenantId, email);
+        if (canonicalOpt.isPresent()) {
+            UserEntity existingUser = canonicalOpt.get();
+            authorizeWorkspaceMembership(existingUser, rawPassword, invitationId);
+            if (seats != null) {
+                seats.assignWorkspaceMembership(tenantId, existingUser.getId(), role, invitedBy);
+            } else {
+                jdbc.update("""
+                        INSERT INTO omega_rag.workspace_memberships (tenant_id, user_id, role, active, granted_by_user_id, created_at, updated_at)
+                        VALUES (?, ?, ?, TRUE, ?, NOW(), NOW())
+                        ON CONFLICT (tenant_id, user_id) DO UPDATE
+                            SET role = EXCLUDED.role, active = TRUE, updated_at = NOW()
+                        """, tenantId, existingUser.getId(), role.name(), invitedBy);
+            }
+            jdbc.update("UPDATE omega_rag.tenant_invitations SET accepted_at = NOW() WHERE id = ?", invitationId);
+            Role effectiveRole = userRepository.findActiveWorkspaceRole(existingUser.getId(), tenantId).orElse(role);
+            auditLogService.record(
+                    tenantId,
+                    existingUser.getId(),
+                    "TENANT_INVITATION_ACCEPTED",
+                    "TENANT_INVITATION",
+                    invitationId.toString(),
+                    Map.of("role", effectiveRole.name(), "canonicalReuse", true)
+            );
+            if (com.omega.platform.security.WorkspaceMfaPolicyService.isOrganizationalLegalWorkspace(tenant)
+                    && !existingUser.isMfaEnabled()) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "MFA_REQUIRED: Membresía vinculada. Activa primero la verificación en dos pasos en tu espacio principal para entrar a este espacio LEGAL."
+                );
+            }
+            if (twoFactorService != null && existingUser.isMfaEnabled()) {
+                TwoFactorService.LoginChallengeResult challenge =
+                        twoFactorService.createLoginChallenge(existingUser, tenantId);
+                return AuthTokenResponse.mfaChallenge(
+                        existingUser.getId(),
+                        tenantId,
+                        tenant.getSlug(),
+                        existingUser.getEmail(),
+                        effectiveRole,
+                        challenge.challengeToken(),
+                        challenge.method(),
+                        challenge.maskedEmail(),
+                        tenant.getProfile()
+                );
+            }
+            String jwt = jwtService.issueToken(
+                    existingUser.getId(),
+                    tenantId,
+                    existingUser.getEmail(),
+                    effectiveRole
+            );
+            return new AuthTokenResponse(
+                    jwt,
+                    "Bearer",
+                    jwtService.getExpirationSeconds(),
+                    existingUser.getId(),
+                    tenantId,
+                    tenant.getSlug(),
+                    existingUser.getEmail(),
+                    effectiveRole
+            );
+        }
 
         if (userRepository.existsByTenantIdAndEmailIgnoreCase(tenantId, email)) {
             throw new ConflictException("Ya existe un usuario con este correo en la organización.");
         }
 
-        if (seats != null) seats.requireAvailableSeat(tenantId);
+        if (seats != null) seats.requireAvailableSeat(tenantId, null, role);
         UserEntity createdUser = userRepository.saveAndFlush(new UserEntity(
                 tenantId,
                 email,
@@ -603,11 +691,14 @@ public class PilotOpsService {
                 invitationId
         );
 
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(createdUser.getId(), tenantId)
+                .orElse(role);
+
         String jwt = jwtService.issueToken(
                 createdUser.getId(),
                 createdUser.getTenantId(),
                 createdUser.getEmail(),
-                createdUser.getRole()
+                effectiveRole
         );
         AuthTokenResponse response = new AuthTokenResponse(
                 jwt,
@@ -617,7 +708,7 @@ public class PilotOpsService {
                 createdUser.getTenantId(),
                 tenant.getSlug(),
                 createdUser.getEmail(),
-                createdUser.getRole()
+                effectiveRole
         );
         if (passwordResetService != null) {
             String recKey = passwordResetService.createRecoveryKey(createdUser.getId(), rawPassword).get("recoveryKey");
@@ -642,6 +733,38 @@ public class PilotOpsService {
         return response;
     }
 
+    private Optional<UserEntity> findCanonicalUserInSameOrganization(UUID targetTenantId, String normalizedEmail) {
+        TenantEntity target = tenantRepository.findByIdAndActiveTrue(targetTenantId).orElse(null);
+        if (target == null) {
+            return Optional.empty();
+        }
+        UUID orgId = target.getOrganizationId();
+        return userRepository.findAllActiveByEmailIgnoreCase(normalizedEmail).stream()
+                .filter(u -> {
+                    if (u.getTenantId().equals(targetTenantId)) {
+                        return true;
+                    }
+                    if (orgId == null) {
+                        return false;
+                    }
+                    return tenantRepository.findById(u.getTenantId())
+                            .map(root -> root.getOrganizationId() == null || orgId.equals(root.getOrganizationId()))
+                            .orElse(false);
+                })
+                .findFirst();
+    }
+
+    private void authorizeWorkspaceMembership(UserEntity existingUser, String rawPassword, UUID invitationId) {
+        if (existingUser == null || !existingUser.isActive() || invitationId == null) {
+            throw new BadCredentialsException("Invitación o cuenta de usuario no disponible.");
+        }
+        if (!passwordEncoder.matches(rawPassword, existingUser.getPasswordHash())) {
+            throw new BadCredentialsException(
+                    "Ya existe una cuenta activa en la organización con este correo; ingresa tu contraseña actual para aceptar la invitación."
+            );
+        }
+    }
+
     private boolean trySendInvitationEmail(String email, String tenantName, String role, String rawToken) {
         if (mailSender == null || smtpHost == null || smtpHost.isBlank() || smtpFrom == null || smtpFrom.isBlank()) {
             return false;
@@ -663,8 +786,10 @@ public class PilotOpsService {
                     .addMetadata("Vigencia", "72 horas")
                     .verificationCode(rawToken, "Código de invitación")
                     .recipientEmail(email)
+                    .supportEmail(smtpFrom.trim())
                     .render();
             helper.setText(plainText, html);
+            OmegaEmailTemplate.attachMark(helper);
             mailSender.send(msg);
             return true;
         } catch (Exception ex) {

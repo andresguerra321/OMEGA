@@ -22,12 +22,16 @@ import com.omega.platform.web.dto.AuthDtos.LoginRequest;
 import com.omega.platform.web.dto.AuthDtos.PrincipalMeResponse;
 import com.omega.platform.web.dto.AuthDtos.RegisterAccountRequest;
 import com.omega.platform.web.dto.AuthDtos.RegisterTenantRequest;
+import com.omega.platform.web.dto.AuthDtos.SwitchWorkspaceRequest;
 import com.omega.platform.web.dto.AuthDtos.UserSummaryResponse;
+import com.omega.platform.security.WorkspaceMfaPolicyService;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.Normalizer;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -40,8 +44,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AuthService {
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.beans.factory.annotation.Autowired
     private com.omega.platform.billing.AccountSeatService seats;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.omega.platform.billing.CreditService credits;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private AuditLogService auditLogService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkspaceMfaPolicyService mfaPolicy;
 
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
@@ -76,7 +89,7 @@ public class AuthService {
             JwtService jwtService,
             OmegaProperties properties,
             LoginRateLimiter loginRateLimiter,
-            @Autowired(required = false) TwoFactorService twoFactorService) {
+            TwoFactorService twoFactorService) {
         this.tenantRepository = tenantRepository;
         this.userRepository = userRepository;
         this.expedienteRepository = expedienteRepository;
@@ -90,7 +103,24 @@ public class AuthService {
     @Transactional
     public AuthTokenResponse registerAccount(RegisterAccountRequest request, String bootstrapHeader) {
         verifyTenantRegistrationAllowed(bootstrapHeader);
+        return createAccount(request);
+    }
 
+    public boolean googleRegistrationAllowed() {
+        String bootstrapSecret = properties.security().bootstrapSecret();
+        return properties.security().allowTenantSelfRegistration()
+                && (bootstrapSecret == null || bootstrapSecret.isBlank());
+    }
+
+    @Transactional
+    public AuthTokenResponse registerGoogleAccount(RegisterAccountRequest request) {
+        if (!googleRegistrationAllowed()) {
+            throw new AccessDeniedException("El registro con Google no está habilitado en este servidor.");
+        }
+        return createAccount(request);
+    }
+
+    private AuthTokenResponse createAccount(RegisterAccountRequest request) {
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
         if (userRepository.existsAnyByEmailIgnoreCase(normalizedEmail)) {
             throw new ConflictException("Ya existe una cuenta registrada con este correo electrónico");
@@ -113,7 +143,7 @@ public class AuthService {
         TenantEntity tenant = tenantRepository.save(new TenantEntity(uniqueSlug, orgName, selectedProfile));
         tenant.setAccountType(hasOrganization ? "ORGANIZATION" : "INDIVIDUAL");
         Role assignedRole = hasOrganization ? Role.ADMIN : Role.ANALYST;
-        UserEntity adminUser = userRepository.save(new UserEntity(
+        UserEntity adminUser = userRepository.saveAndFlush(new UserEntity(
                 tenant.getId(),
                 normalizedEmail,
                 passwordEncoder.encode(request.password()),
@@ -128,7 +158,28 @@ public class AuthService {
                 "Espacio personal",
                 ClassificationLevel.CONFIDENTIAL));
 
-        return issueTokenResponse(adminUser, tenant.getSlug(), tenant.getProfile());
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(adminUser.getId(), tenant.getId())
+                .orElse(assignedRole);
+        return issueTokenResponse(adminUser, tenant, effectiveRole);
+    }
+
+    @Transactional
+    public AuthTokenResponse loginWithGoogle(UUID userId) {
+        UserEntity user = userRepository.findById(userId).filter(UserEntity::isActive)
+                .orElseThrow(() -> new BadCredentialsException("La cuenta de OMEGA no está disponible."));
+        TenantEntity tenant = tenantRepository.findByIdAndActiveTrue(user.getTenantId())
+                .orElseThrow(() -> new BadCredentialsException("La cuenta de OMEGA no está disponible."));
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(userId, tenant.getId())
+                .orElseThrow(() -> new BadCredentialsException("La cuenta de OMEGA no está disponible."));
+        return finishLoginOrMfaChallenge(user, tenant, effectiveRole, null);
+    }
+
+    public void verifyPasswordForGoogleLink(OmegaPrincipal actor, String password) {
+        UserEntity user = userRepository.findById(actor.userId()).filter(UserEntity::isActive)
+                .orElseThrow(() -> new BadCredentialsException("La cuenta de OMEGA no está disponible."));
+        if (password == null || !passwordEncoder.matches(password, user.getPasswordHash())) {
+            throw new BadCredentialsException("La contraseña de OMEGA es incorrecta.");
+        }
     }
 
     @Transactional
@@ -145,7 +196,7 @@ public class AuthService {
                 new TenantEntity(normalizedSlug, request.tenantName().trim(), selectedProfile));
         tenant.setAccountType("ORGANIZATION");
         String normalizedEmail = request.adminEmail().trim().toLowerCase(Locale.ROOT);
-        UserEntity adminUser = userRepository.save(new UserEntity(
+        UserEntity adminUser = userRepository.saveAndFlush(new UserEntity(
                 tenant.getId(),
                 normalizedEmail,
                 passwordEncoder.encode(request.adminPassword()),
@@ -154,7 +205,9 @@ public class AuthService {
         tenant.setOwnerUserId(adminUser.getId());
         tenantRepository.save(tenant);
 
-        return issueTokenResponse(adminUser, tenant.getSlug(), tenant.getProfile());
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(adminUser.getId(), tenant.getId())
+                .orElse(Role.ADMIN);
+        return issueTokenResponse(adminUser, tenant, effectiveRole);
     }
 
     @Transactional
@@ -214,19 +267,21 @@ public class AuthService {
             TenantEntity tenant = tenantRepository.findBySlugAndActiveTrue(rawSlug)
                     .orElseThrow(() -> new BadCredentialsException("Credenciales inválidas"));
 
-            UserEntity user = userRepository.findByTenantIdAndEmailIgnoreCase(tenant.getId(), normalizedEmail)
-                    .filter(UserEntity::isActive)
+            UserEntity user = userRepository.findActiveMemberUserByTenantIdAndEmailIgnoreCase(tenant.getId(), normalizedEmail)
                     .orElseThrow(() -> new BadCredentialsException("Credenciales inválidas"));
 
             if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
                 throw new BadCredentialsException("Credenciales inválidas");
             }
 
-            return finishLoginOrMfaChallenge(user, tenant, trustedDeviceToken);
+            Role effectiveRole = userRepository.findActiveWorkspaceRole(user.getId(), tenant.getId())
+                    .orElseThrow(() -> new BadCredentialsException("Credenciales inválidas"));
+            return finishLoginOrMfaChallenge(user, tenant, effectiveRole, trustedDeviceToken);
         }
 
         List<UserEntity> matches = userRepository.findAllActiveByEmailIgnoreCase(normalizedEmail).stream()
                 .filter(u -> passwordEncoder.matches(rawPassword, u.getPasswordHash()))
+                .filter(u -> userRepository.findActiveWorkspaceRole(u.getId(), u.getTenantId()).isPresent())
                 .toList();
 
         if (matches.isEmpty()) {
@@ -240,30 +295,52 @@ public class AuthService {
         UserEntity user = matches.get(0);
         TenantEntity tenant = tenantRepository.findByIdAndActiveTrue(user.getTenantId())
                 .orElseThrow(() -> new BadCredentialsException("Credenciales inválidas"));
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(user.getId(), tenant.getId())
+                .orElseThrow(() -> new BadCredentialsException("Credenciales inválidas"));
 
-        return finishLoginOrMfaChallenge(user, tenant, trustedDeviceToken);
+        return finishLoginOrMfaChallenge(user, tenant, effectiveRole, trustedDeviceToken);
     }
 
     private AuthTokenResponse finishLoginOrMfaChallenge(
             UserEntity user,
             TenantEntity tenant,
+            Role effectiveRole,
             String trustedDeviceToken) {
-        boolean trustedDevice = trustedDeviceToken != null
+        boolean orgLegalTarget = WorkspaceMfaPolicyService.isOrganizationalLegalWorkspace(tenant);
+        boolean secondaryWorkspace = !tenant.getId().equals(user.getTenantId());
+        boolean mandatoryMfa = orgLegalTarget
+                || secondaryWorkspace
+                || (mfaPolicy != null && mfaPolicy.hasMandatoryMfaObligation(user.getId()));
+
+        if (!user.isMfaEnabled() && (orgLegalTarget || secondaryWorkspace)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "MFA_REQUIRED: Debes activar la verificación en dos pasos para acceder a este espacio."
+            );
+        }
+
+        // Un dispositivo de confianza NUNCA suple el segundo factor al entrar a un espacio LEGAL organizacional.
+        boolean trustedDevice = !orgLegalTarget
+                && trustedDeviceToken != null
                 && jwtService.isTrustedDeviceTokenValid(trustedDeviceToken, user.getId());
         if (twoFactorService != null && user.isMfaEnabled() && !trustedDevice) {
-            TwoFactorService.LoginChallengeResult challenge = twoFactorService.createLoginChallenge(user);
+            TwoFactorService.LoginChallengeResult challenge = twoFactorService.createLoginChallenge(user, tenant.getId());
             return AuthTokenResponse.mfaChallenge(
                     user.getId(),
-                    user.getTenantId(),
+                    tenant.getId(),
                     tenant.getSlug(),
                     user.getEmail(),
-                    user.getRole(),
+                    effectiveRole,
                     challenge.challengeToken(),
                     challenge.method(),
                     challenge.maskedEmail(),
                     tenant.getProfile());
         }
-        return issueTokenResponse(user, tenant.getSlug(), tenant.getProfile());
+        // En logins sin desafío 2FA (p. ej. sin MFA o con dispositivo de confianza), mfa_at se emite nulo.
+        if (mandatoryMfa && !user.isMfaEnabled()) {
+            log.info("AUTH_LOGIN_MFA_SETUP_NEEDED: userId={} rootTenantId={}", user.getId(), tenant.getId());
+        }
+        return issueTokenResponse(user, tenant, effectiveRole, null);
     }
 
     public String issueTrustedDeviceToken(UUID userId, long ttlSeconds) {
@@ -275,10 +352,97 @@ public class AuthService {
         if (twoFactorService == null) {
             throw new IllegalStateException("Servicio 2FA no disponible");
         }
-        UserEntity user = twoFactorService.verifyLoginChallenge(challengeToken, code);
-        TenantEntity tenant = tenantRepository.findByIdAndActiveTrue(user.getTenantId())
+        TwoFactorService.VerifiedLoginChallenge verified =
+                twoFactorService.verifyLoginChallengeWithContext(challengeToken, code);
+        UserEntity user = verified.user();
+        UUID targetTenantId = verified.targetTenantId() != null ? verified.targetTenantId() : user.getTenantId();
+        TenantEntity tenant = tenantRepository.findByIdAndActiveTrue(targetTenantId)
                 .orElseThrow(() -> new BadCredentialsException("Organización no disponible"));
-        return issueTokenResponse(user, tenant.getSlug(), tenant.getProfile());
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(user.getId(), tenant.getId())
+                .orElseThrow(() -> new BadCredentialsException("Organización no disponible"));
+        return issueTokenResponse(user, tenant, effectiveRole, Instant.now());
+    }
+
+    @Transactional(noRollbackFor = {ResponseStatusException.class, BadCredentialsException.class})
+    public AuthTokenResponse switchWorkspace(
+            OmegaPrincipal principal,
+            SwitchWorkspaceRequest request,
+            String clientIp
+    ) {
+        if (principal == null) {
+            throw new AccessDeniedException("Sesión requerida para cambiar de espacio.");
+        }
+        UserEntity user = userRepository.findById(principal.userId())
+                .filter(UserEntity::isActive)
+                .orElseThrow(() -> new BadCredentialsException("Tu cuenta ya no se encuentra activa."));
+
+        TenantEntity targetTenant = tenantRepository.findByIdAndActiveTrue(request.targetTenantId())
+                .orElseThrow(() -> new AccessDeniedException("No tienes membresía activa en el espacio solicitado."));
+
+        Role targetRole = userRepository.findActiveWorkspaceRole(user.getId(), targetTenant.getId())
+                .orElseThrow(() -> new AccessDeniedException("No tienes membresía activa en el espacio solicitado."));
+
+        if (!user.isMfaEnabled()) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "MFA_REQUIRED: Debes activar la verificación en dos pasos antes de cambiar de espacio."
+            );
+        }
+
+        Instant now = Instant.now();
+        Instant currentMfaAt = principal.mfaAt();
+        boolean targetOrgLegal = WorkspaceMfaPolicyService.isOrganizationalLegalWorkspace(targetTenant);
+        boolean hasProvidedTotp = request.totpCode() != null && !request.totpCode().isBlank();
+        boolean requiresStepUp = (currentMfaAt == null)
+                || (targetOrgLegal && !WorkspaceMfaPolicyService.isRecentMfa(currentMfaAt, now));
+
+        Instant effectiveMfaAt = currentMfaAt;
+        if (requiresStepUp || hasProvidedTotp) {
+            if (!hasProvidedTotp) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "MFA_STEP_UP_REQUIRED: Ingresa un código TOTP vigente para confirmar el acceso al espacio."
+                );
+            }
+            if (twoFactorService == null) {
+                throw new IllegalStateException("Servicio 2FA no disponible");
+            }
+            twoFactorService.verifySingleUseTotpStepUp(user.getId(), request.totpCode(), clientIp);
+            effectiveMfaAt = Instant.now();
+        }
+
+        if (credits != null) {
+            credits.requireWorkspaceAccess(targetTenant.getId());
+        }
+
+        AuthTokenResponse response = issueTokenResponse(user, targetTenant, targetRole, effectiveMfaAt);
+        if (auditLogService != null) {
+            Map<String, Object> meta = Map.of(
+                    "fromTenantId", principal.tenantId().toString(),
+                    "toTenantId", targetTenant.getId().toString(),
+                    "targetProfile", targetTenant.getProfile() != null ? targetTenant.getProfile().name() : "GENERAL",
+                    "role", targetRole.name()
+            );
+            auditLogService.record(
+                    principal.tenantId(),
+                    user.getId(),
+                    "WORKSPACE_SWITCHED",
+                    "TENANT",
+                    targetTenant.getId().toString(),
+                    meta
+            );
+            if (!principal.tenantId().equals(targetTenant.getId())) {
+                auditLogService.record(
+                        targetTenant.getId(),
+                        user.getId(),
+                        "WORKSPACE_SWITCHED",
+                        "TENANT",
+                        targetTenant.getId().toString(),
+                        meta
+                );
+            }
+        }
+        return response;
     }
 
     private static String maskEmail(String normalizedEmail) {
@@ -321,25 +485,27 @@ public class AuthService {
     public UserSummaryResponse createUserInCurrentTenant(OmegaPrincipal adminPrincipal,
             CreateTenantUserRequest request) {
         UUID tenantId = adminPrincipal.tenantId();
-        if (seats != null) seats.requireAvailableSeat(tenantId);
+        if (seats != null) seats.requireAvailableSeat(tenantId, null, request.role());
         String normalizedEmail = request.email().trim().toLowerCase(Locale.ROOT);
         if (userRepository.existsByTenantIdAndEmailIgnoreCase(tenantId, normalizedEmail)) {
             throw new ConflictException("El correo ya se encuentra registrado en el tenant actual");
         }
 
-        UserEntity saved = userRepository.save(new UserEntity(
+        UserEntity saved = userRepository.saveAndFlush(new UserEntity(
                 tenantId,
                 normalizedEmail,
                 passwordEncoder.encode(request.password()),
                 request.fullName().trim(),
                 request.role()));
+        Role effectiveRole = userRepository.findActiveWorkspaceRole(saved.getId(), tenantId)
+                .orElse(request.role());
 
         return new UserSummaryResponse(
                 saved.getId(),
                 saved.getTenantId(),
                 saved.getEmail(),
                 saved.getFullName(),
-                saved.getRole(),
+                effectiveRole,
                 saved.isActive(),
                 saved.getCreatedAt());
     }
@@ -390,30 +556,41 @@ public class AuthService {
                 maskEmail(principal.email().trim().toLowerCase(Locale.ROOT)));
     }
 
-    private AuthTokenResponse issueTokenResponse(UserEntity user, String tenantSlug, TenantProfile profile) {
-        TenantEntity account = tenantRepository.findByIdAndActiveTrue(user.getTenantId()).orElse(null);
+    private AuthTokenResponse issueTokenResponse(UserEntity user, TenantEntity account, Role effectiveRole) {
+        return issueTokenResponse(user, account, effectiveRole, null);
+    }
+
+    private AuthTokenResponse issueTokenResponse(
+            UserEntity user,
+            TenantEntity account,
+            Role effectiveRole,
+            Instant mfaAt
+    ) {
+        UUID workspaceTenantId = account.getId();
+        TenantProfile profile = account.getProfile() != null ? account.getProfile() : TenantProfile.GENERAL;
         String token = jwtService.issueToken(
                 user.getId(),
-                user.getTenantId(),
+                workspaceTenantId,
                 user.getEmail(),
-                user.getRole());
+                effectiveRole,
+                mfaAt);
         return new AuthTokenResponse(
                 token,
                 "Bearer",
                 jwtService.getExpirationSeconds(),
                 user.getId(),
-                user.getTenantId(),
-                tenantSlug,
+                workspaceTenantId,
+                account.getSlug(),
                 user.getEmail(),
-                user.getRole(),
+                effectiveRole,
                 false,
                 null,
                 null,
                 null,
                 null,
-                profile != null ? profile : TenantProfile.GENERAL,
-                account != null ? account.getAccountType() : "UNCLASSIFIED",
-                account != null && ("INDIVIDUAL".equals(account.getAccountType())
-                        ? user.getId().equals(account.getOwnerUserId()) : user.getRole() == Role.ADMIN));
+                profile,
+                account.getAccountType(),
+                "INDIVIDUAL".equals(account.getAccountType())
+                        ? user.getId().equals(account.getOwnerUserId()) : effectiveRole == Role.ADMIN);
     }
 }

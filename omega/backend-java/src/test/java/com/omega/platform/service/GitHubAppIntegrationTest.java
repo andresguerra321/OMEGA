@@ -18,11 +18,37 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 class GitHubAppIntegrationTest {
+
+    @Test
+    void retryRecordsPublicationFailureOnlyAfterTheScanCompletes() {
+        var deliveries = mock(GitHubWebhookDeliveryRepository.class);
+        var scanner = mock(GitHubPullRequestScannerService.class);
+        var service = new GitHubAppIntegrationService(
+                mock(GitHubAppInstallationRepository.class), mock(GitHubOAuthStateRepository.class),
+                deliveries, mock(GitHubApiClient.class), mock(AuditLogService.class),
+                new ObjectMapper(), "test");
+        ReflectionTestUtils.setField(service, "prScannerService", scanner);
+        var job = new CompletableFuture<Void>();
+        when(deliveries.findRetryableFailedDeliveries(3, 20)).thenReturn(List.of(
+                new GitHubWebhookDeliveryRepository.FailedDeliveryRecord(
+                        "delivery-1", "pull_request", "{\"installation\":{\"id\":42}}", 1)));
+        when(deliveries.tryRecordDelivery("delivery-1", GitHubAppIntegrationService.DELIVERY_RETENTION_HOURS))
+                .thenReturn(true);
+        when(scanner.submitPullRequestWebhook(eq(42L), anyMap())).thenReturn(job);
+
+        service.reconcileFailedDeliveries();
+        verify(scanner, timeout(2000)).submitPullRequestWebhook(eq(42L), anyMap());
+        verify(deliveries, never()).markProcessed("delivery-1");
+        job.completeExceptionally(new GitHubPullRequestScannerService.PublicationFailure(new Exception()));
+        verify(deliveries, timeout(2000)).markPublicationFailed("delivery-1");
+    }
 
     @Test
     void migrationV14ExistsAndIsReversible() throws Exception {
@@ -77,6 +103,45 @@ class GitHubAppIntegrationTest {
         ResponseStatusException conflict = assertThrows(ResponseStatusException.class,
                 () -> service.completeInstallationLink(tenantA, userA, "state-2", 777L, "ghu_user", "acme"));
         assertEquals(409, conflict.getStatusCode().value());
+    }
+
+    @Test
+    void browserLinkUsesTheInstallationAccountReturnedByGitHubAndConsumesState() {
+        var installations = mock(GitHubAppInstallationRepository.class);
+        var states = mock(GitHubOAuthStateRepository.class);
+        var gitHub = mock(GitHubApiClient.class);
+        var service = new GitHubAppIntegrationService(installations, states,
+                mock(GitHubWebhookDeliveryRepository.class), gitHub, mock(AuditLogService.class), new ObjectMapper(), "test");
+        UUID tenant = UUID.randomUUID();
+        UUID user = UUID.randomUUID();
+        Instant now = Instant.now();
+        var state = new GitHubOAuthStateEntity("browser-state", tenant, user, now.plusSeconds(60), now);
+        when(states.findByStateTokenAndTenantIdAndUserId("browser-state", tenant, user)).thenReturn(Optional.of(state));
+        when(gitHub.userInstallationAccount("test-token", 123L)).thenReturn(Optional.of("demo-org"));
+
+        assertThrows(AccessDeniedException.class,
+                () -> service.verifyPendingLink(UUID.randomUUID(), user, "browser-state"));
+        assertEquals("demo-org", service.completeBrowserLink(tenant, user, "browser-state", 123L, "test-token").accountLogin());
+        assertThrows(AccessDeniedException.class, () -> service.verifyPendingLink(tenant, user, "browser-state"));
+    }
+
+    @Test
+    void browserAuthorizationBindsPkceToStateAndInstallation() {
+        var oauth = new GitHubBrowserOAuth("omega-demo", "client-id", "client-secret",
+                "https://demo.example.org", "123", "configured-key", "configured-webhook");
+        oauth.requireConfigured();
+        assertEquals("https://github.com/apps/omega-demo/installations/new?state=some-state",
+                oauth.installationUrl("some-state").toString());
+
+        var first = org.springframework.web.util.UriComponentsBuilder.fromUri(oauth.authorizationUrl("some-state", 123))
+                .build().getQueryParams();
+        var second = org.springframework.web.util.UriComponentsBuilder.fromUri(oauth.authorizationUrl("some-state", 456))
+                .build().getQueryParams();
+        assertEquals("S256", first.getFirst("code_challenge_method"));
+        assertEquals("some-state", first.getFirst("state"));
+        assertEquals(43, first.getFirst("code_challenge").length());
+        assertNotEquals(first.getFirst("code_challenge"), second.getFirst("code_challenge"));
+        assertFalse(first.containsKey("client_secret"));
     }
 
     @Test
