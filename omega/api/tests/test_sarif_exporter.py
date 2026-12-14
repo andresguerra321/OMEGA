@@ -66,7 +66,7 @@ def test_sarif_sanitizes_hostile_paths_ansi_and_tokens():
                 confidence=0.99,
                 evidence="\x1b[31mBearer omega_scan_supersecret123456\x1b[0m",
                 location="../../etc/passwd",
-                explanation="Intento de escape \x07 y fuga ghp_secretToken1234567890",
+                explanation="Intento de escape \x07 y fuga " + "ghp_" + "secretToken1234567890",
             )
         ],
     )

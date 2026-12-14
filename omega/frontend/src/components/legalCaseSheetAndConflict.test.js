@@ -65,8 +65,8 @@ test('ficha del caso y alerta orientativa no bloqueante de posible conflicto en 
     globalThis.fetch = async (url, options = {}) => {
       const target = String(url);
       if (target.endsWith('/policy')) return json(policy);
-      if (target.includes('/legal/conflicts?')) {
-        conflictUrls.push(target);
+      if (target.endsWith('/legal/conflicts') && options.method === 'POST') {
+        conflictUrls.push(`${target}?${options.body || ''}`);
         return json({
           totalMatches: 2,
           restrictedMatches: 1,

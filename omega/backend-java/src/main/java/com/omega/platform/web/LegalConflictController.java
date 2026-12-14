@@ -15,6 +15,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -33,13 +34,16 @@ public class LegalConflictController {
 
     public record EthicalWallUpdateRequest(boolean ethicalWallHideRestricted) {}
 
-    @GetMapping("/conflicts")
+    public record ConflictCheckRequest(String name, UUID excludeCaseId) {}
+
+    @PostMapping("/conflicts")
     @PreAuthorize("hasAnyRole('ADMIN', 'ANALYST')")
     public ConflictCheckResponse checkConflicts(
             @AuthenticationPrincipal OmegaPrincipal actor,
-            @RequestParam(name = "name") String name,
-            @RequestParam(name = "excludeCaseId", required = false) UUID excludeCaseId
+            @RequestBody(required = false) ConflictCheckRequest request
     ) {
+        String name = request != null ? request.name() : null;
+        UUID excludeCaseId = request != null ? request.excludeCaseId() : null;
         return conflictService.checkConflicts(actor, name, excludeCaseId);
     }
 

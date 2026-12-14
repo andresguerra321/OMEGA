@@ -37,7 +37,7 @@ export const legalApi = {
   reviewTimelineEvent: (id, eventId, body) => apiFetch(`${casePath(id)}/timeline/${encodeURIComponent(eventId)}`, { method: 'PATCH', body }),
   adminDocumentIssues: () => apiFetch('/legal/admin/documents/issues'),
   firmSearch: (options = {}) => apiFetch(`/expedientes/search?${params(options)}`).then(page),
-  conflicts: ({ name, excludeCaseId } = {}) => apiFetch(`/legal/conflicts?${params({ name, excludeCaseId })}`),
+  conflicts: ({ name, excludeCaseId } = {}) => apiFetch('/legal/conflicts', { method: 'POST', body: { name, excludeCaseId: excludeCaseId || null } }),
   conflictSettings: () => apiFetch('/legal/conflicts/settings'),
   updateConflictSettings: ethicalWallHideRestricted =>
     apiFetch('/legal/conflicts/settings', { method: 'PUT', body: { ethicalWallHideRestricted: Boolean(ethicalWallHideRestricted) } }),

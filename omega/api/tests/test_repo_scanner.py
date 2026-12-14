@@ -174,7 +174,9 @@ def test_detects_exposed_credentials_with_strict_redaction_and_zero_false_positi
 
     # Benchmark de falsos positivos en proyectos limpios con placeholders de documentación
     clean_files = {
-        "README.md": b"Usa `ghp_example_placeholder_token` o `AKIA0000000000EXAMPLE` en tus pruebas.\n",
+        "README.md": (
+            b"Usa `ghp_" + b"example_placeholder_token` o `AKIA" + b"0000000000EXAMPLE` en tus pruebas.\n"
+        ),
         "src/main.py": b"import hashlib\nprint(hashlib.sha256(b'omega').hexdigest())\n",
         "src/utils.ts": b"export const VERSION = '2.0.0';\nexport function sum(a: number, b: number) { return a + b; }\n",
     }

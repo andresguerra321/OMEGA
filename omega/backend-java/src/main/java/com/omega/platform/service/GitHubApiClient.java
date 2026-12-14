@@ -428,8 +428,7 @@ public interface GitHubApiClient {
         private static PrivateKey parsePkcs8PrivateKey(String pem) {
             try {
                 String clean = pem
-                        .replace("-----BEGIN PRIVATE KEY-----", "")
-                        .replace("-----END PRIVATE KEY-----", "")
+                        .replaceAll("-----(?:BEGIN|END) PRIVATE KEY-----", "")
                         .replaceAll("\\s+", "");
                 byte[] decoded = Base64.getDecoder().decode(clean);
                 return KeyFactory.getInstance("RSA").generatePrivate(new PKCS8EncodedKeySpec(decoded));

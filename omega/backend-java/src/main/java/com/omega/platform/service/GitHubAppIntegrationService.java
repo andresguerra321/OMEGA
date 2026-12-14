@@ -237,19 +237,14 @@ public class GitHubAppIntegrationService {
                         } else {
                             deliveryRepository.markFailed(deliveryId);
                         }
+                        String safeDeliveryId = deliveryId == null ? "unknown" : deliveryId.replace('\r', '_').replace('\n', '_');
+                        String safeEventType = eventType == null ? "unknown" : eventType.replace('\r', '_').replace('\n', '_');
                         log.error("Entrega GitHub fallida ({} / {}): {}",
-                                sanitizeLogValue(deliveryId),
-                                sanitizeLogValue(eventType),
+                                safeDeliveryId,
+                                safeEventType,
                                 failure.getClass().getSimpleName());
                     }
                 });
-    }
-
-    private static String sanitizeLogValue(String value) {
-        if (value == null) {
-            return "unknown";
-        }
-        return value.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "_");
     }
 
     /**

@@ -294,15 +294,15 @@ class LegalCaseSheetAndConflictIntegrationTest {
                 "Constructora Ávila S.A.S.", "Entidad Externa Córdoba", "ADMINISTRATIVO");
 
         // --- A. Longitud mínima 4 ---
-        mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "avi")
+        mockMvc.perform(conflictPost("avi", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + partialToken))
                 .andExpect(status().isBadRequest());
-        mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "  ab  ")
+        mockMvc.perform(conflictPost("  ab  ", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + partialToken))
                 .andExpect(status().isBadRequest());
 
         // --- B. Aislamiento cross-tenant: término exclusivo de Tenant B jamás aparece ni suma en Tenant A ---
-        MvcResult crossCheck = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Cordoba")
+        MvcResult crossCheck = mockMvc.perform(conflictPost("Cordoba", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminA))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -312,7 +312,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
         assertThat(crossBody.path("matches")).isEmpty();
 
         // --- C. Coincidencia sin mayúsculas ni tildes + enmascaramiento parcial (partialAnalyst) ---
-        MvcResult partialRes = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "avila")
+        MvcResult partialRes = mockMvc.perform(conflictPost("avila", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + partialToken))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -349,9 +349,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
                 .doesNotContain(otherTenantSameName.toString());
 
         // excludeCaseId omite el expediente propio que se está editando
-        MvcResult excludedRes = mockMvc.perform(get("/api/v1/legal/conflicts")
-                        .param("name", "ÁVILA")
-                        .param("excludeCaseId", ownCaseId.toString())
+        MvcResult excludedRes = mockMvc.perform(conflictPost("ÁVILA", ownCaseId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + partialToken))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -362,9 +360,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
         assertThat(excludedBody.path("matches").get(0).path("code").asText()).isEqualTo("RAD-SHR-02");
 
         // excludeCaseId sobre un expediente restringido NO actúa como oráculo (no altera restrictedMatches)
-        MvcResult restrictedExcludeProbe = mockMvc.perform(get("/api/v1/legal/conflicts")
-                        .param("name", "ÁVILA")
-                        .param("excludeCaseId", restricted1.toString())
+        MvcResult restrictedExcludeProbe = mockMvc.perform(conflictPost("ÁVILA", restricted1)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + partialToken))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -373,7 +369,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
         assertThat(restrictedExcludeBody.path("restrictedMatches").asInt()).isEqualTo(2);
 
         // --- D. Enmascaramiento total: usuario sin permiso recibe SOLO el conteo ---
-        MvcResult zeroPermRes = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "avila")
+        MvcResult zeroPermRes = mockMvc.perform(conflictPost("avila", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + zeroPermToken))
                 .andExpect(status().isOk())
                 .andReturn();
@@ -392,7 +388,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
 
         // --- E. Caracteres especiales (% _ ' \) ni rompen ni amplían la búsqueda ---
         for (String wildcardProbe : List.of("%%%%", "____", "%_%_", "%' OR 1=1 --", "Fondo 1000 Seguro", "O'ConnorX1")) {
-            MvcResult probeRes = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", wildcardProbe)
+            MvcResult probeRes = mockMvc.perform(conflictPost(wildcardProbe, null)
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminA))
                     .andExpect(status().isOk())
                     .andReturn();
@@ -403,7 +399,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
         }
 
         for (String literalMatch : List.of("100% Seguro", "O'Connor_1", "Ruta\\Norte")) {
-            MvcResult litRes = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", literalMatch)
+            MvcResult litRes = mockMvc.perform(conflictPost(literalMatch, null)
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminA))
                     .andExpect(status().isOk())
                     .andReturn();
@@ -452,7 +448,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
         partyService.addAdditionalParty(tenantId, oscarCaseId, "OTHER", "Fiduciaria Ñandú S.A.");
 
         for (String probe : List.of("oscar", "Óscar", "ÓSCAR", "ursula", "ÚRSULA", "Munoz", "Muñoz", "jose", "José", "Nandu", "Ñandú")) {
-            JsonNode body = objectMapper.readTree(mockMvc.perform(get("/api/v1/legal/conflicts").param("name", probe)
+            JsonNode body = objectMapper.readTree(mockMvc.perform(conflictPost(probe, null)
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
                     .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
             assertThat(body.path("totalMatches").asInt()).as(probe).isEqualTo(1);
@@ -462,10 +458,10 @@ class LegalCaseSheetAndConflictIntegrationTest {
         }
 
         // Uniformidad sin enumeración entre nombres inexistentes y nombres existentes en otro tenant
-        JsonNode otherTenantJson = objectMapper.readTree(mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Óscar Exclusivo")
+        JsonNode otherTenantJson = objectMapper.readTree(mockMvc.perform(conflictPost("Óscar Exclusivo", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
-        JsonNode randomAbsentJson = objectMapper.readTree(mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "Inexistente Sintético")
+        JsonNode randomAbsentJson = objectMapper.readTree(mockMvc.perform(conflictPost("Inexistente Sintético", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
         assertThat(otherTenantJson.path("totalMatches").asInt()).isEqualTo(0);
@@ -482,7 +478,7 @@ class LegalCaseSheetAndConflictIntegrationTest {
 
         createUser(admin, "cliente@" + slug + ".invalid", "CLIENT");
         String clientToken = login(slug, "cliente@" + slug + ".invalid");
-        mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "oscar")
+        mockMvc.perform(conflictPost("oscar", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + clientToken))
                 .andExpect(status().isForbidden());
 
@@ -490,21 +486,33 @@ class LegalCaseSheetAndConflictIntegrationTest {
         String burstToken = login(slug, "burst@" + slug + ".invalid");
         int tooMany = 0;
         for (int i = 0; i < 35; i++) {
-            int code = mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "inexistente" + i)
+            int code = mockMvc.perform(conflictPost("inexistente" + i, null)
                             .header(HttpHeaders.AUTHORIZATION, "Bearer " + burstToken)).andReturn().getResponse().getStatus();
             if (code == 429) tooMany++;
         }
         assertThat(tooMany).isGreaterThanOrEqualTo(5);
         // Otro usuario del mismo espacio no comparte el límite
-        mockMvc.perform(get("/api/v1/legal/conflicts").param("name", "oscar")
+        mockMvc.perform(conflictPost("oscar", null)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin)).andExpect(status().isOk());
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder conflictPost(String name, UUID excludeCaseId) throws Exception {
+        java.util.Map<String, Object> body = new java.util.LinkedHashMap<>();
+        body.put("name", name);
+        if (excludeCaseId != null) {
+            body.put("excludeCaseId", excludeCaseId.toString());
+        }
+        return post("/api/v1/legal/conflicts")
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(body));
     }
 
     static Stream<Arguments> nonLegalProfilesAndAllLegalRoutes() {
         String sampleUuid = "00000000-0000-0000-0000-000000000001";
         List<Arguments> args = new ArrayList<>();
         for (String profile : List.of("GENERAL", "DEVELOPER")) {
-            args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts?name=prueba", null));
+            args.add(Arguments.of(profile, "POST", "/api/v1/legal/conflicts", "{\"name\":\"prueba\"}"));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/settings", null));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/certificates", null));
             args.add(Arguments.of(profile, "GET", "/api/v1/legal/conflicts/certificates/" + sampleUuid + "/download", null));

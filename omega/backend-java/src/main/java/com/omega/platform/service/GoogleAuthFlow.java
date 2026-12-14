@@ -121,16 +121,15 @@ public class GoogleAuthFlow {
         if (attempt.canceled()) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Google no completó la autorización. Inténtalo de nuevo.");
 
         var identity = google.exchange(desktop ? attempt.code() : code, verifier(state, browser), nonce(state, browser));
+        if (!identity.authoritativeEmail() || !identity.email().matches(ValidationPatterns.STRICT_EMAIL_REGEX)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Usa una dirección de Gmail o Google Workspace verificada por Google.");
+        }
         String subjectHash = digest("omega:google:" + identity.subject());
         if (attempt.action() == Action.LOGIN) {
             UUID user = jdbc.query("SELECT user_id FROM omega_rag.google_identities WHERE subject_hash=?",
                     (rs, row) -> rs.getObject(1, UUID.class), subjectHash).stream().findFirst()
                     .orElseThrow(() -> new BadCredentialsException("Inicia sesión con tu cuenta de OMEGA para vincular Google, o regístrate."));
             return new Result(Action.LOGIN, auth.loginWithGoogle(user));
-        }
-
-        if (!identity.authoritativeEmail() || !identity.email().matches(ValidationPatterns.STRICT_EMAIL_REGEX)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Usa una dirección de Gmail o Google Workspace verificada por Google.");
         }
         if (attempt.action() == Action.LINK) {
             if (!identity.email().equalsIgnoreCase(actor.email())) {
