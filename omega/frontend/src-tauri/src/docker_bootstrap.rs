@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -145,8 +145,20 @@ fn run_hidden(
     cwd: Option<&Path>,
     envs: &[(String, String)],
 ) -> Result<(i32, String, String), String> {
+    run_hidden_with_timeout(program, args, cwd, envs, Duration::from_secs(25))
+}
+
+fn run_hidden_with_timeout(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    envs: &[(String, String)],
+    timeout: Duration,
+) -> Result<(i32, String, String), String> {
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (key, value) in envs {
         cmd.env(key, value);
     }
@@ -157,12 +169,54 @@ fn run_hidden(
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("No se pudo ejecutar '{program}': {e}"))?;
-    let code = output.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "El comando '{program}' excedió el tiempo límite de {} s sin responder.",
+                        timeout.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Error esperando '{program}': {e}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    let code = status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
     Ok((code, stdout, stderr))
 }
 
@@ -921,7 +975,13 @@ pub fn run_self_hosted_bootstrap(
             });
             let archive_str = archive.to_string_lossy();
             if !matches!(
-                run_hidden("docker", &["load", "--input", &archive_str], None, &[]),
+                run_hidden_with_timeout(
+                    "docker",
+                    &["load", "--input", &archive_str],
+                    None,
+                    &[],
+                    Duration::from_secs(240),
+                ),
                 Ok((0, _, _))
             ) {
                 update_status(&shared, |s| {
@@ -944,7 +1004,13 @@ pub fn run_self_hosted_bootstrap(
         &compose_str,
         rebuild && !compose_dir.join("desktop-images.tar").exists(),
     );
-    match run_hidden("docker", &compose_args, Some(compose_dir), &envs) {
+    match run_hidden_with_timeout(
+        "docker",
+        &compose_args,
+        Some(compose_dir),
+        &envs,
+        Duration::from_secs(240),
+    ) {
         Ok((0, _, _)) => {}
         Ok((code, _, stderr)) => {
             update_status(&shared, |s| {
@@ -1033,7 +1099,13 @@ pub fn reapply_gateway_services(
         "forensic-worker",
         "backend-java",
     ];
-    match run_hidden("docker", &args, Some(compose_dir), &envs) {
+    match run_hidden_with_timeout(
+        "docker",
+        &args,
+        Some(compose_dir),
+        &envs,
+        Duration::from_secs(240),
+    ) {
         Ok((0, _, _)) => {}
         Ok((code, _, stderr)) => {
             let msg = format!("docker compose up -d falló (código {code}): {stderr}");

@@ -271,6 +271,10 @@ public class PasswordResetService {
                     .filter(UserEntity::isActive);
         }
         List<UserEntity> matches = userRepository.findAllActiveByEmailIgnoreCase(email);
+        if (matches.size() > 1) {
+            throw new IllegalArgumentException(
+                    "Este correo está asociado a varias organizaciones. Indica el identificador de tu organización para recuperar la cuenta correcta.");
+        }
         return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
     }
 

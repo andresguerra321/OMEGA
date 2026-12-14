@@ -225,12 +225,26 @@ pub fn run() {
         .setup(move |app| {
             let mode = resolve_deployment_mode();
             if mode == "CLOUD_MANAGED" {
-                let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
+                let backend_url = std::env::var("OMEGA_BACKEND_URL")
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_string();
+                let valid_https = backend_url.starts_with("https://")
+                    && backend_url.len() > "https://".len()
+                    && !backend_url.contains('@');
                 if let Ok(mut s) = bootstrap_state.lock() {
-                    s.state = "ready".to_string();
-                    s.action = "cloud_managed".to_string();
-                    s.backend_url = backend_url;
-                    s.message = "Modo Cloud Managed activo (sin Docker local).".to_string();
+                    if valid_https {
+                        s.state = "ready".to_string();
+                        s.action = "cloud_managed".to_string();
+                        s.backend_url = backend_url;
+                        s.message = "Modo Cloud Managed activo (sin Docker local).".to_string();
+                    } else {
+                        s.state = "error".to_string();
+                        s.action = "cloud_managed_config_error".to_string();
+                        s.backend_url = String::new();
+                        s.message = "Modo Cloud Managed requiere OMEGA_BACKEND_URL con un servidor HTTPS válido.".to_string();
+                    }
                 }
             } else {
                 if let Ok(data_dir) = app.path().app_data_dir() {

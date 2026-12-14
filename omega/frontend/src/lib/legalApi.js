@@ -72,12 +72,25 @@ export async function queryCasePartyConflicts({ clientName, counterpartyName }, 
       if (!response || !(response.totalMatches > 0)) return null;
       return {
         fieldLabel,
+        failed: false,
         totalMatches: response.totalMatches,
         restrictedMatches: response.restrictedMatches || 0,
         matches: Array.isArray(response.matches) ? response.matches : [],
       };
-    } catch {
-      return null;
+    } catch (err) {
+      const status = err?.status || 0;
+      const errorMessage = status === 429
+        ? 'Límite temporal de consultas de conflicto alcanzado. Espera un momento y verifica nuevamente.'
+        : 'No se pudo completar la verificación automática de conflictos. Puedes guardar el expediente, pero verifica el conflicto antes de continuar.';
+      return {
+        fieldLabel,
+        failed: true,
+        status,
+        errorMessage,
+        totalMatches: 0,
+        restrictedMatches: 0,
+        matches: [],
+      };
     }
   }));
   return checks.filter(Boolean);

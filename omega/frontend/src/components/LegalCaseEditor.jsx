@@ -19,12 +19,16 @@ function formatMatchRoles(roles) {
 
 export function LegalConflictBanner({ groups, onDismiss }) {
   if (!Array.isArray(groups) || groups.length === 0) return null;
+  const hasMatches = groups.some((g) => !g.failed);
+  const heading = hasMatches
+    ? 'Posible conflicto de intereses. Es una alerta orientativa; verifícala.'
+    : 'No se pudo verificar automáticamente si existe conflicto de intereses.';
   return (
     <div role="status" aria-live="polite" className="rounded-xl border border-amber-400/25 bg-[#141923]/75 p-3.5 text-xs text-white/85 space-y-2">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2">
           <AlertTriangle size={15} strokeWidth={1.75} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-400" />
-          <p className="font-medium text-amber-300">Posible conflicto de intereses. Es una alerta orientativa; verifícala.</p>
+          <p className="font-medium text-amber-300">{heading}</p>
         </div>
         {onDismiss && (
           <button type="button" onClick={onDismiss} className="shrink-0 text-white/55 hover:text-white focus-visible:outline-2 focus-visible:outline-white rounded px-1">
@@ -34,24 +38,33 @@ export function LegalConflictBanner({ groups, onDismiss }) {
       </div>
       <div className="space-y-2 pl-6">
         {groups.map(group => (
-          <div key={group.fieldLabel} className="space-y-1">
-            <p className="text-white/60">Coincidencias al verificar {group.fieldLabel.toLowerCase()}:</p>
-            {group.matches.length > 0 && (
-              <ul className="space-y-1 text-white/85">
-                {group.matches.map((item, idx) => (
-                  <li key={`${item.code || 'sin-ref'}-${item.title}-${idx}`} className="break-words">
-                    <span className="font-medium text-white">{item.code ? `${item.code} · ` : ''}{item.title}</span>
-                    <span className="text-white/60"> — figura como {formatMatchRoles(item.roles)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {group.restrictedMatches > 0 && (
-              <p className="text-amber-300/90">
-                {group.restrictedMatches === 1
-                  ? '1 coincidencia adicional en un expediente sin permiso de lectura.'
-                  : `${group.restrictedMatches} coincidencias adicionales en expedientes sin permiso de lectura.`}
+          <div key={`${group.fieldLabel}-${group.failed ? 'err' : 'hit'}`} className="space-y-1">
+            {group.failed ? (
+              <p className="text-amber-200/90">
+                <span className="font-medium text-white">{group.fieldLabel}:</span>{' '}
+                {group.errorMessage || 'Verificación no disponible temporalmente.'}
               </p>
+            ) : (
+              <>
+                <p className="text-white/60">Coincidencias al verificar {group.fieldLabel.toLowerCase()}:</p>
+                {group.matches.length > 0 && (
+                  <ul className="space-y-1 text-white/85">
+                    {group.matches.map((item, idx) => (
+                      <li key={`${item.code || 'sin-ref'}-${item.title}-${idx}`} className="break-words">
+                        <span className="font-medium text-white">{item.code ? `${item.code} · ` : ''}{item.title}</span>
+                        <span className="text-white/60"> — figura como {formatMatchRoles(item.roles)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {group.restrictedMatches > 0 && (
+                  <p className="text-amber-300/90">
+                    {group.restrictedMatches === 1
+                      ? '1 coincidencia adicional en un expediente sin permiso de lectura.'
+                      : `${group.restrictedMatches} coincidencias adicionales en expedientes sin permiso de lectura.`}
+                  </p>
+                )}
+              </>
             )}
           </div>
         ))}

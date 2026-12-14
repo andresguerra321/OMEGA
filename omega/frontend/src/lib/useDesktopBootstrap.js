@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { configureRuntimeApiOrigin } from './api';
 import { getBootstrapStatus, isDesktopApp, retrySelfHostedBootstrap } from './desktopBridge';
 
 const PENDING_STATES = new Set(['idle', 'checking', 'starting']);
@@ -17,6 +18,10 @@ export function useDesktopBootstrap({ intervalMs = 2000 } = {}) {
   const apply = useCallback((next) => {
     if (!next?.state) {
       next = { state: 'error', message: 'No se pudo consultar el inicio de OMEGA. Intenta de nuevo.' };
+    }
+    const candidateOrigin = next.backendUrl || next.backend_url || '';
+    if (candidateOrigin) {
+      configureRuntimeApiOrigin(candidateOrigin);
     }
     setStatus(next);
     if (next.state === 'ready' && !announced.current) {

@@ -342,7 +342,7 @@ export default function App() {
     const minHoldMs = getSmoothDelayMs(850);
 
     const authPromise = shouldFetchPrincipal
-      ? fetchCurrentPrincipal()
+      ? fetchCurrentPrincipal({ timeoutMs: 8000 })
         .then((me) => {
           if (cancelled) return;
           if (me?.userId && me?.tenantId) {
@@ -360,6 +360,10 @@ export default function App() {
             if (hadInMemorySession) {
               setAuthGateReason('Tu sesión expiró o no es válida. Inicia sesión para continuar.');
             }
+          } else if (err?.isTimeout || err?.isNetworkError) {
+            setAuthGateReason(
+              err?.message || 'El servidor no respondió a tiempo al verificar tu sesión. Intenta de nuevo en unos segundos.'
+            );
           }
         })
       : Promise.resolve();
@@ -371,11 +375,22 @@ export default function App() {
         })
         : Promise.resolve();
 
+    const safetyTimeoutId = setTimeout(() => {
+      if (!cancelled) {
+        setAuthGateReason((prev) =>
+          prev || 'El servidor tardó demasiado en responder. Puedes reintentar o iniciar sesión cuando esté listo.'
+        );
+        setVerifyingSession(false);
+      }
+    }, 10000);
+
     void Promise.all([authPromise, holdPromise]).finally(() => {
+      clearTimeout(safetyTimeoutId);
       if (!cancelled) setVerifyingSession(false);
     });
     return () => {
       cancelled = true;
+      clearTimeout(safetyTimeoutId);
     };
   }, [verifyingSession, desktopBootstrap.blocking]);
 
