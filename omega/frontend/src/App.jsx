@@ -96,6 +96,9 @@ const DevWorkstationTab = lazy(() =>
 const ExpedientesPanel = lazy(() =>
   import('./components/ExpedientesPanel').then((m) => ({ default: m.ExpedientesPanel }))
 );
+const LegalDeskSecurityPanel = lazy(() =>
+  import('./components/LegalDeskSecurityPanel').then((m) => ({ default: m.LegalDeskSecurityPanel }))
+);
 const AuthModal = lazy(() =>
   import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
 );
@@ -1496,6 +1499,8 @@ export default function App() {
                                     setSelectedCitation(null); setIsSourcesPanelOpen(false); setUsePrivateDocs(true); handleNavigate('preguntar');
                                   }}
                                 />
+                              ) : activeNav === 'seguridad_despacho' ? (
+                                <LegalDeskSecurityPanel />
                               ) : activeNav === 'cuenta' ? (
                                 <AccountSettingsPanel
                                   authSession={authSession}

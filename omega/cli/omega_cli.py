@@ -306,6 +306,40 @@ def run_check_command(args: argparse.Namespace, out_stream, ui: TerminalRenderer
     return EXIT_CLEAN
 
 
+def run_verify_dossier_command(args: argparse.Namespace, out_stream, ui: TerminalRenderer, ui_err: TerminalRenderer) -> int:
+    """`omega verify-dossier <archivo.json>` — verificación técnica offline sin conexión."""
+    from dossier_verifier import verify_dossier_file  # noqa: E402
+
+    target = Path(args.dossier_path).resolve()
+    if not target.is_file():
+        ui_err.error(f"El archivo de dossier no existe: {args.dossier_path}")
+        return EXIT_USAGE
+    try:
+        report = verify_dossier_file(target)
+    except Exception as exc:
+        ui_err.error(f"No se pudo verificar el dossier: {sanitize_untrusted_text(str(exc))}")
+        return EXIT_USAGE
+
+    if args.json:
+        out_stream.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    else:
+        status_label = "ÍNTEGRO (sin señales de alteración)" if report["valid"] else "ALTERADO O INCONSISTENTE"
+        ui.summary_box(
+            "OMEGA · Verificación de Dossier",
+            [
+                ("Esquema", str(report["schemaVersion"])),
+                ("Estado", status_label),
+                ("Hash paquete", "OK" if report["packageHashValid"] else "NO COINCIDE"),
+                ("Cadena custodia", f"{'OK' if report['chainValid'] else 'INCONSISTENTE'} ({report['entriesChecked']} entradas)"),
+            ],
+        )
+        for issue in report["issues"]:
+            ui.warn(sanitize_untrusted_text(issue))
+        out_stream.write(f"\n{report['disclaimer']}\n")
+
+    return EXIT_CLEAN if report["valid"] else EXIT_FINDINGS
+
+
 def _resolve_token(args: argparse.Namespace, ui_err: TerminalRenderer) -> str | None:
     if getattr(args, "token", None):
         ui_err.warn(
@@ -364,6 +398,12 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
     notify_p.add_argument("channel", choices=("slack", "teams", "jira", "github"))
     notify_p.add_argument("report", help="Archivo JSON generado por omega scan")
     notify_p.add_argument("--repository", help="Repositorio de destino para GitHub")
+    verify_p = sub.add_parser(
+        "verify-dossier",
+        help="Verifica offline la integridad SHA-256 y la cadena de custodia de un dossier JSON de OMEGA",
+    )
+    verify_p.add_argument("dossier_path", help="Ruta al archivo JSON del dossier exportado (v2/v3)")
+    verify_p.add_argument("--json", action="store_true", help="Salida JSON")
 
     args = parser.parse_args(argv)
     out_stream = stdout or sys.stdout
@@ -373,6 +413,9 @@ def main(argv: list[str] | None = None, *, stdout=None, stderr=None) -> int:
 
     if args.command == "check":
         return run_check_command(args, out_stream, ui, ui_err)
+
+    if args.command == "verify-dossier":
+        return run_verify_dossier_command(args, out_stream, ui, ui_err)
 
     if args.command == "remediate":
         try:

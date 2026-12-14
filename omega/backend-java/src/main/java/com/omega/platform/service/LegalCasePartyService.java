@@ -41,7 +41,8 @@ public class LegalCasePartyService {
         if (!ALLOWED_PARTY_ROLES.contains(cleanRole)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rol de parte inválido.");
         }
-        String cleanDisplay = LegalCaseService.normalizeOptional(displayName);
+        String cleanDisplay = LegalCaseService.requireNoControlChars(
+                LegalCaseService.normalizeOptional(displayName), "displayName", false);
         if (cleanDisplay == null || cleanDisplay.length() > 200) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El nombre de la parte debe tener entre 1 y 200 caracteres.");
         }
@@ -55,6 +56,19 @@ public class LegalCasePartyService {
                 partyId, tenantId, expedienteId, cleanRole, cleanDisplay, normalized
         );
         return new CasePartyView(partyId, cleanRole, cleanDisplay, normalized, false);
+    }
+
+    @Transactional
+    public void deleteAdditionalParty(UUID tenantId, UUID expedienteId, UUID partyId) {
+        int deleted = jdbc.update("""
+                DELETE FROM omega_rag.legal_case_parties
+                 WHERE id = ? AND tenant_id = ? AND expediente_id = ? AND is_primary = FALSE
+                """,
+                partyId, tenantId, expedienteId
+        );
+        if (deleted == 0) {
+            throw new ResourceNotFoundException("Parte adicional no encontrada o corresponde a una parte principal del expediente.");
+        }
     }
 
     @Transactional(readOnly = true)

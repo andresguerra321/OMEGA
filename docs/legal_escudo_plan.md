@@ -6,6 +6,16 @@
 - **Bandera de módulo:** `seguridad_despacho` (propuesta `Q12` aprobada)
 - **Lenguaje honesto obligatorio:** «sin señales detectadas con las reglas actuales; no garantiza ausencia de amenazas desconocidas» y cero promesas de valor probatorio jurisdiccional.
 
+## Estado de implementación (`feat/legal-escudo`)
+
+| Fase | Entrega | Estado |
+|---|---|---|
+| L1 | Panel de Seguridad del Expediente (`GET /api/v1/legal/expedientes/{id}/security-summary` + insignia y pestaña «Seguridad») | Implementada y verificada con pruebas unitarias y frontend. |
+| L2 | Seguridad del Despacho (`POST /api/v1/legal/desk-security/inspect-file`, Q12, Zero-Retention RAM + rate-limit `DESK_SEC`) | Implementada y verificada con pruebas unitarias y frontend. |
+| L3 | Cierre de la Ficha del Caso (`W1`: rechazo OWASP ASVS de caracteres de control, etapas sugeridas + texto libre, filtros paginados por parte/juzgado/proceso/etapa, auditoría solo nombres de campo) | Implementada y verificada con pruebas unitarias y frontend. |
+| L4 | Conflictos v2 (`W2`: CRUD partes múltiples, muralla ética, constancias verificables sin término en claro, migración `V38`) y Dossier v3 (`omega-dossier-v3`) | Implementada y verificada con pruebas unitarias y migración `V38` con reversa. |
+| L5 | Matriz Hechos-Pruebas (`F3`: migración `V39` con bloqueo optimista `version`, bloqueo de escritura para `CLIENT`, alertas orientativas, huecos) y `omega verify-dossier` | Implementada y verificada con pruebas Java, CLI (`verify-dossier`) y frontend. |
+
 ## Decisiones confirmadas
 
 1. **Salida escalonada controlada por guards:**

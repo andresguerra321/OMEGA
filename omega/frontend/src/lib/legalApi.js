@@ -38,6 +38,16 @@ export const legalApi = {
   adminDocumentIssues: () => apiFetch('/legal/admin/documents/issues'),
   firmSearch: (options = {}) => apiFetch(`/expedientes/search?${params(options)}`).then(page),
   conflicts: ({ name, excludeCaseId } = {}) => apiFetch(`/legal/conflicts?${params({ name, excludeCaseId })}`),
+  securitySummary: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/security-summary`),
+  inspectDeskFile: file => {
+    const body = new FormData();
+    body.append('file', file);
+    return apiFetch('/legal/desk-security/inspect-file', { method: 'POST', body });
+  },
+  matrix: id => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix`),
+  createFact: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/facts`, { method: 'POST', body }),
+  createEvidence: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/evidence`, { method: 'POST', body }),
+  linkFactEvidence: (id, body) => apiFetch(`/legal/expedientes/${encodeURIComponent(id)}/matrix/links`, { method: 'POST', body }),
 };
 
 export async function queryCasePartyConflicts({ clientName, counterpartyName }, excludeCaseId) {
