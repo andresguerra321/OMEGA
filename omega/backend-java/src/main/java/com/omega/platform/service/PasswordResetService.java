@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
@@ -32,6 +33,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class PasswordResetService {
@@ -272,7 +274,8 @@ public class PasswordResetService {
         }
         List<UserEntity> matches = userRepository.findAllActiveByEmailIgnoreCase(email);
         if (matches.size() > 1) {
-            throw new IllegalArgumentException(
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
                     "Este correo está asociado a varias organizaciones. Indica el identificador de tu organización para recuperar la cuenta correcta.");
         }
         return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));

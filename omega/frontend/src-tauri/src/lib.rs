@@ -79,11 +79,84 @@ fn get_bootstrap_status(state: State<'_, SharedBootstrapState>) -> BootstrapStat
         .unwrap_or_default()
 }
 
+fn normalize_cloud_backend_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.len() <= "https://".len() {
+        return None;
+    }
+    let (scheme, authority) = trimmed.split_at("https://".len());
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    if authority.is_empty()
+        || authority.contains('/')
+        || authority.contains('?')
+        || authority.contains('#')
+        || authority.contains('@')
+        || authority.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let host_ok = if authority.starts_with('[') {
+        if let Some(end_bracket) = authority.find(']') {
+            let host_inner = &authority[1..end_bracket];
+            let rest = &authority[end_bracket + 1..];
+            let port_ok = rest.is_empty()
+                || (rest.starts_with(':')
+                    && rest[1..].parse::<u16>().map(|p| p > 0).unwrap_or(false));
+            !host_inner.is_empty() && port_ok
+        } else {
+            false
+        }
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+        !host.is_empty()
+            && !host.contains(':')
+            && port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+    } else {
+        !authority.is_empty()
+    };
+    if !host_ok {
+        return None;
+    }
+    Some(format!("https://{authority}"))
+}
+
+fn build_cloud_managed_status_from_url(raw_url: &str) -> BootstrapStatus {
+    match normalize_cloud_backend_origin(raw_url) {
+        Some(origin) => BootstrapStatus {
+            state: "ready".to_string(),
+            action: "cloud_managed".to_string(),
+            backend_url: origin,
+            message: "Modo Cloud Managed activo (sin Docker local).".to_string(),
+            compose_file: None,
+        },
+        None => BootstrapStatus {
+            state: "error".to_string(),
+            action: "cloud_managed_config_error".to_string(),
+            backend_url: String::new(),
+            message: "Modo Cloud Managed requiere OMEGA_BACKEND_URL con un origen HTTPS válido (por ejemplo, https://api.tu-dominio.com).".to_string(),
+            compose_file: None,
+        },
+    }
+}
+
+fn build_cloud_managed_status() -> BootstrapStatus {
+    let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
+    build_cloud_managed_status_from_url(&backend_url)
+}
+
 #[tauri::command]
 fn retry_self_hosted_bootstrap(
     app: tauri::AppHandle,
     state: State<'_, SharedBootstrapState>,
 ) -> BootstrapStatus {
+    if resolve_deployment_mode() == "CLOUD_MANAGED" {
+        let next = build_cloud_managed_status();
+        if let Ok(mut g) = state.lock() {
+            *g = next.clone();
+        }
+        return next;
+    }
     let shared = state.inner().clone();
     // Evita lanzar dos `docker compose up` simultáneos si el usuario pulsa Reintentar varias veces.
     let busy = shared
@@ -225,26 +298,9 @@ pub fn run() {
         .setup(move |app| {
             let mode = resolve_deployment_mode();
             if mode == "CLOUD_MANAGED" {
-                let backend_url = std::env::var("OMEGA_BACKEND_URL")
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_string();
-                let valid_https = backend_url.starts_with("https://")
-                    && backend_url.len() > "https://".len()
-                    && !backend_url.contains('@');
+                let next = build_cloud_managed_status();
                 if let Ok(mut s) = bootstrap_state.lock() {
-                    if valid_https {
-                        s.state = "ready".to_string();
-                        s.action = "cloud_managed".to_string();
-                        s.backend_url = backend_url;
-                        s.message = "Modo Cloud Managed activo (sin Docker local).".to_string();
-                    } else {
-                        s.state = "error".to_string();
-                        s.action = "cloud_managed_config_error".to_string();
-                        s.backend_url = String::new();
-                        s.message = "Modo Cloud Managed requiere OMEGA_BACKEND_URL con un servidor HTTPS válido.".to_string();
-                    }
+                    *s = next;
                 }
             } else {
                 if let Ok(data_dir) = app.path().app_data_dir() {
@@ -317,4 +373,38 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_managed_url_validation_accepts_valid_https_origins_and_rejects_unsafe_values() {
+        assert_eq!(
+            normalize_cloud_backend_origin("https://cloud.omega.example/"),
+            Some("https://cloud.omega.example".to_string())
+        );
+        assert_eq!(
+            normalize_cloud_backend_origin("HTTPS://api.omega.example:8443///"),
+            Some("https://api.omega.example:8443".to_string())
+        );
+        assert_eq!(normalize_cloud_backend_origin(""), None);
+        assert_eq!(normalize_cloud_backend_origin("https://"), None);
+        assert_eq!(normalize_cloud_backend_origin("http://cloud.omega.example"), None);
+        assert_eq!(normalize_cloud_backend_origin("https://user:pass@cloud.omega.example"), None);
+        assert_eq!(normalize_cloud_backend_origin("https://cloud.omega.example/api/v1"), None);
+        assert_eq!(normalize_cloud_backend_origin("https://cloud.omega.example:0"), None);
+        assert_eq!(normalize_cloud_backend_origin("https://cloud.omega.example:99999"), None);
+
+        let err_status = build_cloud_managed_status_from_url("http://insecure.example");
+        assert_eq!(err_status.state, "error");
+        assert_eq!(err_status.action, "cloud_managed_config_error");
+        assert!(err_status.backend_url.is_empty());
+
+        let ok_status = build_cloud_managed_status_from_url("https://cloud.omega.example/");
+        assert_eq!(ok_status.state, "ready");
+        assert_eq!(ok_status.action, "cloud_managed");
+        assert_eq!(ok_status.backend_url, "https://cloud.omega.example");
+    }
 }

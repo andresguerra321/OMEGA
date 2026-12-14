@@ -304,7 +304,42 @@ export function openBillingPlans(reason = '') {
   }
 }
 
+function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function buildNetworkOrTimeoutError(networkErr, timedOut) {
+  const targetLabel = runtimeApiOrigin || (typeof window !== 'undefined' ? window.location?.origin : '') || 'el servidor configurado';
+  const err = new Error(
+    timedOut
+      ? `El servidor (${targetLabel}) tardó demasiado en responder. Verifica que esté disponible e inténtalo de nuevo.`
+      : `No se pudo conectar con el servidor de OMEGA (${targetLabel}). Si acabas de guardar ajustes o iniciar OMEGA, espera unos segundos a que termine de arrancar e inténtalo de nuevo.`
+  );
+  err.cause = networkErr;
+  err.isNetworkError = true;
+  err.isTimeout = Boolean(timedOut);
+  return err;
+}
+
 export async function apiFetch(path, { method = 'GET', body, headers = {}, skipAuth = false, rawUrl = false, responseType = 'json', creditLimit, timeoutMs = 25000 } = {}) {
+  const deadlineAt = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const url = rawUrl ? path : `${runtimeApiOrigin}/api/v1${path}`;
   const reqHeaders = new Headers(headers);
   if (creditLimit !== undefined) reqHeaders.set('X-Omega-Credit-Limit', String(creditLimit));
@@ -319,7 +354,8 @@ export async function apiFetch(path, { method = 'GET', body, headers = {}, skipA
 
   if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method.toUpperCase())
       && !bearerOnly && !/^Bearer \S/.test(reqHeaders.get('Authorization') || '')) {
-    const csrf = await apiFetch('/auth/csrf', { skipAuth: true });
+    const csrfTimeoutMs = deadlineAt > 0 ? Math.max(1, deadlineAt - Date.now()) : 0;
+    const csrf = await apiFetch('/auth/csrf', { skipAuth: true, timeoutMs: csrfTimeoutMs });
     if (!csrf?.token || csrf.headerName !== 'X-XSRF-TOKEN') {
       throw new Error('No se pudo obtener la protección de la sesión. Vuelve a intentarlo.');
     }
@@ -335,47 +371,65 @@ export async function apiFetch(path, { method = 'GET', body, headers = {}, skipA
     finalBody = JSON.stringify(body);
   }
 
-  let response;
-  const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
+  const remainingMs = deadlineAt > 0 ? Math.max(1, deadlineAt - Date.now()) : 0;
+  const controller = typeof AbortController !== 'undefined' && remainingMs > 0 ? new AbortController() : null;
   let timedOut = false;
   const timerId = controller
     ? setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs)
+    }, remainingMs)
     : null;
+
+  let response;
+  let parsed = null;
   try {
-    response = await fetch(url, {
-      method,
-      headers: reqHeaders,
-      body: finalBody,
-      credentials: bearerOnly ? 'omit' : shouldIncludeCredentials() ? 'include' : 'same-origin',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-  } catch (networkErr) {
-    const targetLabel = runtimeApiOrigin || (typeof window !== 'undefined' ? window.location?.origin : '') || 'el servidor configurado';
-    const err = new Error(
-      timedOut
-        ? `El servidor (${targetLabel}) tardó demasiado en responder. Verifica que esté disponible e inténtalo de nuevo.`
-        : `No se pudo conectar con el servidor de OMEGA (${targetLabel}). Si acabas de guardar ajustes o iniciar OMEGA, espera unos segundos a que termine de arrancar e inténtalo de nuevo.`
-    );
-    err.cause = networkErr;
-    err.isNetworkError = true;
-    err.isTimeout = timedOut;
-    throw err;
+    try {
+      response = await raceWithAbort(
+        fetch(url, {
+          method,
+          headers: reqHeaders,
+          body: finalBody,
+          credentials: bearerOnly ? 'omit' : shouldIncludeCredentials() ? 'include' : 'same-origin',
+          ...(controller ? { signal: controller.signal } : {}),
+        }),
+        controller?.signal
+      );
+    } catch (networkErr) {
+      throw buildNetworkOrTimeoutError(networkErr, timedOut || controller?.signal?.aborted);
+    }
+
+    if (response.ok && responseType === 'blob') {
+      try {
+        return await raceWithAbort(response.blob(), controller?.signal);
+      } catch (bodyErr) {
+        throw buildNetworkOrTimeoutError(bodyErr, timedOut || controller?.signal?.aborted);
+      }
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
+      try {
+        parsed = await raceWithAbort(response.json(), controller?.signal);
+      } catch (bodyErr) {
+        if (timedOut || controller?.signal?.aborted) {
+          throw buildNetworkOrTimeoutError(bodyErr, true);
+        }
+        parsed = null;
+      }
+    } else {
+      try {
+        const txt = await raceWithAbort(response.text(), controller?.signal);
+        parsed = txt ? { message: txt } : null;
+      } catch (bodyErr) {
+        if (timedOut || controller?.signal?.aborted) {
+          throw buildNetworkOrTimeoutError(bodyErr, true);
+        }
+        parsed = null;
+      }
+    }
   } finally {
     if (timerId !== null) clearTimeout(timerId);
-  }
-
-  if (response.ok && responseType === 'blob') return response.blob();
-
-  let parsed = null;
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
-    parsed = await response.json().catch(() => null);
-  } else {
-    const txt = await response.text().catch(() => '');
-    parsed = txt ? { message: txt } : null;
   }
 
   if (!response.ok) {
@@ -1384,9 +1438,12 @@ export async function fetchApiHealth({ timeoutMs = 5000 } = {}) {
   const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
   const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetch(`${runtimeApiOrigin}/actuator/health`, controller ? { signal: controller.signal } : undefined);
+    const res = await raceWithAbort(
+      fetch(`${runtimeApiOrigin}/actuator/health`, controller ? { signal: controller.signal } : undefined),
+      controller?.signal
+    );
     if (!res.ok) return { status: 'down' };
-    const data = await res.json();
+    const data = await raceWithAbort(res.json(), controller?.signal);
     const isUp = data?.status === 'UP' || data?.status === 'ok';
     return { status: isUp ? 'ok' : 'degraded', raw: data };
   } catch {

@@ -429,6 +429,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (desktopBootstrap.blocking) return undefined;
     const timer = setTimeout(() => {
       void refreshSystemTelemetry();
       if (authSession) {
@@ -436,7 +437,7 @@ export default function App() {
       }
     }, 0);
     return () => clearTimeout(timer);
-  }, [authSession, refreshSystemTelemetry, refreshPrivateWorkspace]);
+  }, [authSession, desktopBootstrap.blocking, refreshSystemTelemetry, refreshPrivateWorkspace]);
 
   useEffect(() => {
     if (!activeExpedienteId || !authSession) return undefined;
@@ -504,6 +505,7 @@ export default function App() {
   }
 
   useEffect(() => {
+    if (desktopBootstrap.blocking) return undefined;
     const initTimer = setTimeout(() => {
       void refreshSystemTelemetry();
     }, 0);
@@ -514,7 +516,7 @@ export default function App() {
       clearTimeout(initTimer);
       clearInterval(timer);
     };
-  }, [refreshSystemTelemetry]);
+  }, [desktopBootstrap.blocking, refreshSystemTelemetry]);
 
   useEffect(() => {
     if (!authSession) return undefined;

@@ -71,6 +71,53 @@ test('apiFetch aplica timeout real cuando el backend no responde y reporta el or
   }
 });
 
+test('apiFetch aplica timeout real también cuando el servidor envía encabezados 200 pero deja el cuerpo JSON o blob incompleto', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    configureRuntimeApiOrigin('https://cloud.omega.example');
+    const makeStalledBodyResponse = (contentType) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{'));
+          // Nunca cierra el stream (cuerpo colgado tras encabezados)
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': contentType },
+      });
+    };
+
+    globalThis.fetch = async () => makeStalledBodyResponse('application/json');
+    const startedJson = Date.now();
+    await assert.rejects(
+      () => apiFetch('/auth/me', { skipAuth: true, timeoutMs: 60 }),
+      (err) => {
+        assert.equal(err.isTimeout, true);
+        assert.equal(err.isNetworkError, true);
+        assert.match(err.message, /cloud\.omega\.example/);
+        return true;
+      }
+    );
+    assert.ok(Date.now() - startedJson < 800, 'La lectura JSON colgada debe abortarse dentro del límite');
+
+    globalThis.fetch = async () => makeStalledBodyResponse('application/pdf');
+    const startedBlob = Date.now();
+    await assert.rejects(
+      () => apiFetch('/reports/download', { skipAuth: true, responseType: 'blob', timeoutMs: 60 }),
+      (err) => {
+        assert.equal(err.isTimeout, true);
+        assert.equal(err.isNetworkError, true);
+        return true;
+      }
+    );
+    assert.ok(Date.now() - startedBlob < 800, 'La descarga blob colgada debe abortarse dentro del límite');
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetRuntimeApiOriginForTests();
+  }
+});
+
 test('queryCasePartyConflicts distingue 200 sin coincidencias de errores 429 y 503', async () => {
   const originalFetch = globalThis.fetch;
   try {

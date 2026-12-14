@@ -527,12 +527,47 @@ fn backup_database(data_dir: &Path) -> Result<(), String> {
         "-Fc",
     ])
     .stdout(file)
-    .stderr(std::process::Stdio::piped());
+    .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let result = cmd.output().map_err(|e| e.to_string())?;
-    if !result.status.success() {
-        let _ = std::fs::remove_file(path);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.to_string());
+        }
+    };
+    let stderr_pipe = child.stderr.take();
+    let stderr_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let dump_deadline = Instant::now() + Duration::from_secs(180);
+    let dump_status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= dump_deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&path);
+                    return Err("El respaldo de la base existente excedió el tiempo límite de 180 s. La actualización se detuvo para conservar tus datos.".into());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = std::fs::remove_file(&path);
+                return Err(format!("Error esperando el respaldo de la base existente: {e}"));
+            }
+        }
+    };
+    let _ = stderr_handle.join();
+    if !dump_status.success() {
+        let _ = std::fs::remove_file(&path);
         return Err("No se pudo respaldar la base existente. La actualización se detuvo para conservar tus datos.".into());
     }
     Ok(())

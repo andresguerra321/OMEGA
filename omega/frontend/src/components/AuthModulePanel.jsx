@@ -799,12 +799,26 @@ export function AuthAccessForm({
           )}
 
           <div>
-            <label
-              htmlFor={`${uid}-recover-email`}
-              className={`block text-[11.5px] font-medium mb-1.5 ${labelTone}`}
-            >
-              Correo electrónico registrado
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor={`${uid}-recover-email`}
+                className={`block text-[11.5px] font-medium ${labelTone}`}
+              >
+                Correo electrónico registrado
+              </label>
+              {recoverForm.step === 'confirm' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorState({ tab: 'recover', message: '' });
+                    setRecoverForm((p) => ({ ...p, step: 'request', code: '', statusMessage: '' }));
+                  }}
+                  className="text-[11px] text-[#8BB2FF] hover:underline cursor-pointer"
+                >
+                  Cambiar correo
+                </button>
+              )}
+            </div>
             <div className="group relative flex items-center">
               <Mail className="h-3.5 w-3.5 text-[#9FA6B8] group-focus-within:text-[#6EA0FF] transition-all duration-150 absolute left-3.5 pointer-events-none" />
               <input
@@ -830,11 +844,10 @@ export function AuthAccessForm({
             <input
               id={`${uid}-recover-tenant`}
               type="text"
-              disabled={recoverForm.step === 'confirm'}
               value={recoverForm.tenantSlug}
               onChange={(e) => setRecoverForm((p) => ({ ...p, tenantSlug: e.target.value }))}
               placeholder="Ej. mi-despacho (opcional)"
-              className={`w-full h-10 px-3.5 rounded-[10px] border text-[13px] text-[#F2F2F4] focus:outline-none transition-all duration-200 disabled:opacity-65 ${inputSurface}`}
+              className={`w-full h-10 px-3.5 rounded-[10px] border text-[13px] text-[#F2F2F4] focus:outline-none transition-all duration-200 ${inputSurface}`}
             />
           </div>
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { configureRuntimeApiOrigin } from './api';
-import { getBootstrapStatus, isDesktopApp, retrySelfHostedBootstrap } from './desktopBridge';
+import { configureRuntimeApiOrigin } from './api.js';
+import { getBootstrapStatus, isDesktopApp, retrySelfHostedBootstrap } from './desktopBridge.js';
 
 const PENDING_STATES = new Set(['idle', 'checking', 'starting']);
 
@@ -60,11 +60,18 @@ export function useDesktopBootstrap({ intervalMs = 2000 } = {}) {
     try {
       apply(await retrySelfHostedBootstrap());
     } catch {
-      apply({ state: 'error', message: 'No se pudo reiniciar OMEGA. Abre Docker Desktop e intenta de nuevo.' });
+      const isCloud = String(status?.action || '').startsWith('cloud_managed');
+      apply({
+        state: 'error',
+        action: status?.action || 'none',
+        message: isCloud
+          ? 'No se pudo revalidar la configuración Cloud Managed. Verifica OMEGA_BACKEND_URL e intenta de nuevo.'
+          : 'No se pudo reiniciar OMEGA. Abre Docker Desktop e intenta de nuevo.',
+      });
     } finally {
       setRetrying(false);
     }
-  }, [apply]);
+  }, [apply, status?.action]);
 
   return {
     status,
