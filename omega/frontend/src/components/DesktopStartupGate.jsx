@@ -19,7 +19,11 @@ export function DesktopStartupGate({ bootstrap, children }) {
       {bootstrap.failed ? (
         <div role="alert" className="w-full max-w-md space-y-4 text-center">
           <TriangleAlert className="mx-auto h-7 w-7 text-cobalt" aria-hidden="true" />
-          <h1 className="text-lg font-semibold">No se pudo completar el inicio</h1>
+          <h1 className="text-lg font-semibold">
+            {String(bootstrap.status?.action || '').startsWith('cloud_managed')
+              ? 'Configuración de servidor remoto no válida'
+              : 'No se pudo completar el inicio'}
+          </h1>
           <p className="break-words text-sm leading-relaxed text-ink-secondary">{bootstrap.status?.message}</p>
           <button type="button" onClick={() => void bootstrap.retry()} disabled={bootstrap.retrying}
             className="inline-flex items-center gap-2 rounded-xl bg-cobalt px-5 py-2.5 text-sm font-semibold text-ink-primary transition-colors hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cobalt disabled:opacity-50">

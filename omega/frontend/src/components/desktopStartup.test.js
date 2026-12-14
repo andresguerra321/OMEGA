@@ -124,3 +124,77 @@ test('web deployments keep their normal login without waiting for Docker IPC', a
   assert.ok(login());
   assert.equal(container.querySelector('canvas'), null);
 });
+
+test('Cloud Managed config error displays cloud heading and retry never references Docker Desktop', async () => {
+  let failRetry = true;
+  let fixedUrl = false;
+  window.__TAURI_INTERNALS__ = {
+    invoke: async (command) => {
+      if (command === 'retry_self_hosted_bootstrap') {
+        if (failRetry) throw new Error('IPC error');
+        return fixedUrl
+          ? { state: 'ready', action: 'cloud_managed', backendUrl: 'https://cloud.omega.example' }
+          : { state: 'error', action: 'cloud_managed_config_error', message: 'OMEGA_BACKEND_URL inválido.' };
+      }
+      return {
+        state: 'error',
+        action: 'cloud_managed_config_error',
+        message: 'Modo Cloud Managed requiere OMEGA_BACKEND_URL con un origen HTTPS válido.',
+      };
+    },
+  };
+  await act(async () => root.render(createElement(Application, { intervalMs: 200 })));
+  await waitFor(() => container.querySelector('[role="alert"]'));
+  assert.match(container.textContent, /Configuración de servidor remoto no válida/);
+  assert.equal(login(), null);
+
+  await act(async () => container.querySelector('button').click());
+  assert.match(container.textContent, /Cloud Managed/);
+  assert.equal(/Docker Desktop/i.test(container.textContent), false);
+
+  failRetry = false;
+  fixedUrl = true;
+  await act(async () => container.querySelector('button').click());
+  await waitFor(login);
+});
+
+test('Cloud Managed ready payload with malformed host https://[invalid] fails closed before sending any request to 127.0.0.1:8080', async () => {
+  const { apiFetch, fetchApiHealth, isRuntimeApiOriginBlocked, resetRuntimeApiOriginForTests } = await import('../lib/api.js');
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('Must never call fetch when Cloud Managed origin is invalid');
+  };
+  try {
+    resetRuntimeApiOriginForTests();
+    window.__TAURI_INTERNALS__ = {
+      invoke: async () => ({
+        state: 'ready',
+        action: 'cloud_managed',
+        backendUrl: 'https://[invalid]',
+        message: 'Modo Cloud Managed activo.',
+      }),
+    };
+    await act(async () => root.render(createElement(Application, { intervalMs: 200 })));
+    await waitFor(() => container.querySelector('[role="alert"]'));
+    assert.match(container.textContent, /Configuración de servidor remoto no válida/);
+    assert.equal(login(), null);
+    assert.equal(isRuntimeApiOriginBlocked(), true);
+
+    const health = await fetchApiHealth();
+    assert.equal(health.status, 'down');
+    assert.equal(health.blocked, true);
+    await assert.rejects(
+      () => apiFetch('/auth/me', { skipAuth: true }),
+      (err) => {
+        assert.equal(err.isConfigError, true);
+        return true;
+      }
+    );
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetRuntimeApiOriginForTests();
+  }
+});

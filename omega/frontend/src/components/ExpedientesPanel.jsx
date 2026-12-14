@@ -131,6 +131,7 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
   const [savedConflict, setSavedConflict] = useState({ caseId: '', groups: [] });
   const [policyAccepted, setPolicyAccepted] = useState(false);
   const [creatingDemo, setCreatingDemo] = useState(false);
+  const [demoNotice, setDemoNotice] = useState('');
   const load = useCallback(() => legalApi.cases({ ...filters, page, size: 20 }), [filters, page]);
   const request = useLegalData(load);
   const canCreate = ['ADMIN', 'ANALYST'].includes(authSession?.role);
@@ -151,6 +152,7 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
   async function createDemoCase() {
     if (!canCreate || creatingDemo) return;
     setCreatingDemo(true);
+    setDemoNotice('');
     try {
       const demo = await legalApi.create({
         title: '[DEMO FICTICIA] Arrendamiento comercial sintético',
@@ -164,7 +166,7 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
         caseStage: 'Pruebas',
         description: 'Expediente de demostración creado con datos 100% ficticios para explorar ficha del caso, partes adicionales, matriz hechos-pruebas, seguridad del expediente y exportación de dossier. Puedes eliminarlo en cualquier momento.',
       });
-      await Promise.allSettled([
+      const seedResults = await Promise.allSettled([
         legalApi.addParty(demo.id, { partyRole: 'OTHER', displayName: 'Fiduciaria Demo Andina S.A.' }),
         (async () => {
           const fact = await legalApi.createFact(demo.id, {
@@ -183,8 +185,18 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
           }
         })(),
       ]);
+      const failedLabels = [];
+      if (seedResults[0]?.status === 'rejected') failedLabels.push('parte adicional');
+      if (seedResults[1]?.status === 'rejected') failedLabels.push('matriz hechos-pruebas');
+      if (failedLabels.length > 0) {
+        setDemoNotice(
+          `El expediente de ejemplo se creó, pero no se pudo precargar ${failedLabels.join(' ni ')}. Puedes añadirlos manualmente dentro del expediente.`
+        );
+      }
       setSelected(demo.id);
       request.reload();
+    } catch (err) {
+      setDemoNotice(err?.message || 'No se pudo crear el expediente de ejemplo. Inténtalo nuevamente.');
     } finally {
       setCreatingDemo(false);
     }
@@ -206,6 +218,14 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
         )}
       </header>
       <LegalDocumentAiPanel onPolicyChange={setPolicyAccepted} />
+      {demoNotice && (
+        <div role="status" aria-live="polite" className="flex items-start justify-between gap-3 rounded-xl border border-amber-400/25 bg-[#141923]/75 px-4 py-3 text-xs text-amber-200">
+          <span>{demoNotice}</span>
+          <button type="button" onClick={() => setDemoNotice('')} className="shrink-0 text-white/60 hover:text-white cursor-pointer">
+            Ocultar
+          </button>
+        </div>
+      )}
       {selected ? <CaseDetail key={`${selected}:${detailRevision}`} id={selected} onBack={() => setSelected('')} onEdit={value => setEditor({ value })} onDeleted={() => { setSelected(''); setSavedConflict({ caseId: '', groups: [] }); request.reload(); }} onOpenAssistant={onOpenAssistant} currentUserId={authSession?.userId} role={authSession?.role} policyAccepted={policyAccepted} conflictGroups={savedConflict.caseId === selected ? savedConflict.groups : []} onDismissConflict={() => setSavedConflict({ caseId: '', groups: [] })} /> : <>
         <section aria-label="Lista de expedientes" className="rounded-2xl border border-white/[0.07] bg-[#0F131B]/85 backdrop-blur-md">
           <div className="space-y-2 border-b border-white/[0.06] p-4 sm:px-5">

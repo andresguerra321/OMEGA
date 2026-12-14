@@ -40,20 +40,24 @@ pub struct DesktopRuntimeInfo {
     pub requires_docker: bool,
 }
 
-fn resolve_deployment_mode() -> String {
-    let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
-    let has_https_cloud = backend_url.trim().to_ascii_lowercase().starts_with("https://");
-    std::env::var("OMEGA_DEPLOYMENT_MODE")
-        .ok()
+fn resolve_deployment_mode_from_env(raw_mode: Option<&str>, raw_backend_url: &str) -> String {
+    let explicit = raw_mode
         .map(|v| v.trim().to_ascii_uppercase())
-        .filter(|v| v == "CLOUD_MANAGED" || v == "SELF_HOSTED")
-        .unwrap_or_else(|| {
-            if has_https_cloud {
-                "CLOUD_MANAGED".to_string()
-            } else {
-                "SELF_HOSTED".to_string()
-            }
-        })
+        .filter(|v| v == "CLOUD_MANAGED" || v == "SELF_HOSTED");
+    if let Some(mode) = explicit {
+        return mode;
+    }
+    if !raw_backend_url.trim().is_empty() {
+        "CLOUD_MANAGED".to_string()
+    } else {
+        "SELF_HOSTED".to_string()
+    }
+}
+
+fn resolve_deployment_mode() -> String {
+    let raw_mode = std::env::var("OMEGA_DEPLOYMENT_MODE").ok();
+    let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
+    resolve_deployment_mode_from_env(raw_mode.as_deref(), &backend_url)
 }
 
 #[tauri::command]
@@ -79,11 +83,75 @@ fn get_bootstrap_status(state: State<'_, SharedBootstrapState>) -> BootstrapStat
         .unwrap_or_default()
 }
 
+fn normalize_cloud_backend_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return None;
+    }
+    let url = tauri::Url::parse(trimmed).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port() == Some(0)
+    {
+        return None;
+    }
+    if !url.path().is_empty() && url.path() != "/" {
+        return None;
+    }
+    // Rechazar puerto ":0" explícito incluso si el parser lo tratara de forma especial
+    if trimmed.trim_end_matches('/').ends_with(":0") {
+        return None;
+    }
+    let host = url.host_str()?;
+    if host.is_empty() || host.starts_with('.') || host.contains("..") {
+        return None;
+    }
+    let serialized = url.origin().ascii_serialization();
+    if serialized == "null" || !serialized.starts_with("https://") {
+        return None;
+    }
+    Some(serialized)
+}
+
+fn build_cloud_managed_status_from_url(raw_url: &str) -> BootstrapStatus {
+    match normalize_cloud_backend_origin(raw_url) {
+        Some(origin) => BootstrapStatus {
+            state: "ready".to_string(),
+            action: "cloud_managed".to_string(),
+            backend_url: origin,
+            message: "Modo Cloud Managed activo (sin Docker local).".to_string(),
+            compose_file: None,
+        },
+        None => BootstrapStatus {
+            state: "error".to_string(),
+            action: "cloud_managed_config_error".to_string(),
+            backend_url: String::new(),
+            message: "Modo Cloud Managed requiere OMEGA_BACKEND_URL con un origen HTTPS válido (por ejemplo, https://api.tu-dominio.com).".to_string(),
+            compose_file: None,
+        },
+    }
+}
+
+fn build_cloud_managed_status() -> BootstrapStatus {
+    let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
+    build_cloud_managed_status_from_url(&backend_url)
+}
+
 #[tauri::command]
 fn retry_self_hosted_bootstrap(
     app: tauri::AppHandle,
     state: State<'_, SharedBootstrapState>,
 ) -> BootstrapStatus {
+    if resolve_deployment_mode() == "CLOUD_MANAGED" {
+        let next = build_cloud_managed_status();
+        if let Ok(mut g) = state.lock() {
+            *g = next.clone();
+        }
+        return next;
+    }
     let shared = state.inner().clone();
     // Evita lanzar dos `docker compose up` simultáneos si el usuario pulsa Reintentar varias veces.
     let busy = shared
@@ -225,12 +293,9 @@ pub fn run() {
         .setup(move |app| {
             let mode = resolve_deployment_mode();
             if mode == "CLOUD_MANAGED" {
-                let backend_url = std::env::var("OMEGA_BACKEND_URL").unwrap_or_default();
+                let next = build_cloud_managed_status();
                 if let Ok(mut s) = bootstrap_state.lock() {
-                    s.state = "ready".to_string();
-                    s.action = "cloud_managed".to_string();
-                    s.backend_url = backend_url;
-                    s.message = "Modo Cloud Managed activo (sin Docker local).".to_string();
+                    *s = next;
                 }
             } else {
                 if let Ok(data_dir) = app.path().app_data_dir() {
@@ -303,4 +368,87 @@ pub fn run() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_managed_url_validation_accepts_valid_https_origins_and_rejects_unsafe_values() {
+        assert_eq!(
+            normalize_cloud_backend_origin("https://cloud.omega.example/"),
+            Some("https://cloud.omega.example".to_string())
+        );
+        assert_eq!(
+            normalize_cloud_backend_origin("HTTPS://API.OMEGA.EXAMPLE:8443/"),
+            Some("https://api.omega.example:8443".to_string())
+        );
+        assert_eq!(
+            normalize_cloud_backend_origin("https://[2001:db8::1]:8443/"),
+            Some("https://[2001:db8::1]:8443".to_string())
+        );
+        assert_eq!(
+            normalize_cloud_backend_origin("https://ñandú.omega.example/"),
+            Some("https://xn--and-6ma2c.omega.example".to_string())
+        );
+
+        for invalid in [
+            "",
+            "https://",
+            "https://[invalid]",
+            "https://[::gg]",
+            "https://[2001:db8::1",
+            "https://.omega.example",
+            "https://cloud..omega.example",
+            "https://exa mple.com",
+            "http://cloud.omega.example",
+            "https://user:pass@cloud.omega.example",
+            "https://cloud.omega.example/api/v1",
+            "https://cloud.omega.example?foo=bar",
+            "https://cloud.omega.example#frag",
+            "https://cloud.omega.example:0",
+            "https://cloud.omega.example:99999",
+            // Entradas Unicode multibyte en cualquier frontera de bytes (cero panics)
+            "á",
+            "áá",
+            "ááá",
+            "áááá",
+            "ááááá",
+            "áááááá",
+            "🦀🦀🦀",
+            "httpx://ñandú.example",
+            "https://[ñandú]",
+        ] {
+            assert_eq!(
+                normalize_cloud_backend_origin(invalid),
+                None,
+                "debió rechazar sin panic: {invalid:?}"
+            );
+            let st = build_cloud_managed_status_from_url(invalid);
+            assert_eq!(st.state, "error");
+            assert_eq!(st.action, "cloud_managed_config_error");
+            assert!(st.backend_url.is_empty());
+        }
+
+        let ok_status = build_cloud_managed_status_from_url("https://cloud.omega.example/");
+        assert_eq!(ok_status.state, "ready");
+        assert_eq!(ok_status.action, "cloud_managed");
+        assert_eq!(ok_status.backend_url, "https://cloud.omega.example");
+
+        // Si OMEGA_BACKEND_URL se define con valor mal formado sin OMEGA_DEPLOYMENT_MODE, entra a CLOUD_MANAGED para fallar cerrado en vez de abrir Docker
+        assert_eq!(
+            resolve_deployment_mode_from_env(None, "https://[invalid]"),
+            "CLOUD_MANAGED"
+        );
+        assert_eq!(
+            resolve_deployment_mode_from_env(None, "http://wrong-scheme.example"),
+            "CLOUD_MANAGED"
+        );
+        assert_eq!(resolve_deployment_mode_from_env(None, "   "), "SELF_HOSTED");
+        assert_eq!(
+            resolve_deployment_mode_from_env(Some("SELF_HOSTED"), "https://cloud.omega.example"),
+            "SELF_HOSTED"
+        );
+    }
 }

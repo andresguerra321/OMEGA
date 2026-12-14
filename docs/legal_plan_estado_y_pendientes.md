@@ -1,9 +1,9 @@
 # Estado y pendientes del Plan del Módulo Legal (Copiloto del Litigante)
 
-- **Fecha de corte:** 26 de noviembre de 2026
-- **Rama activa:** `feat/legal-ficha-caso` (`HEAD` base: `532ae45`, apilada sobre `feat/organizaciones-espacios` `af329ee`)
-- **Estado de fusión a `main`:** Enmendado el 13 de diciembre de 2026 para publicar `v2.3.0` con Developer (`D1`–`D3`) y Legal `L1` (Panel de Seguridad del Expediente), dado que `F0` (`C1`–`C8`) está 100% cerrada y auditada con veredicto `PASS`. Todo módulo Legal posterior (`L2`–`L5`) permanece detrás del guard único de perfil `LEGAL` y de la bandera de módulo `seguridad_despacho`.
-- **Migraciones Flyway aplicadas y validadas:** hasta `V37` (`V34__google_sign_in.sql`, `V35__google_desktop_handoff.sql`, `V36__legal_case_sheet.sql`, `V37__legal_f0_parties_and_membership_guards.sql`).
+- **Fecha de corte:** 14 de diciembre de 2026
+- **Rama activa:** `main` / `develop` (publicado en `v2.3.0`)
+- **Estado de fusión a `main`:** Publicado en `v2.3.0` con Developer (`D1`–`D7`) y Legal completo (`F0` + `L1`–`L5`: Seguridad del Expediente, Seguridad del Despacho RAM Zero-Retention, Ficha del caso endurecida, Conflictos v2 + Muralla Ética + Constancias SHA-256, Matriz Hechos–Pruebas y Dossier v3 verificable offline con `omega verify-dossier`), todo protegido detrás del guard único de perfil `LEGAL`.
+- **Migraciones Flyway aplicadas y validadas:** hasta `V39` (`V34__google_sign_in.sql`, `V35__google_desktop_handoff.sql`, `V36__legal_case_sheet.sql`, `V37__legal_f0_parties_and_membership_guards.sql`, `V38__legal_conflicts_v2_and_desk_security_bucket.sql`, `V39__legal_facts_evidence_matrix.sql`).
 
 ---
 
@@ -12,7 +12,7 @@
 1. **Partes múltiples desde el inicio (W2 / C1):** Adoptada la tabla `omega_rag.legal_case_parties` (`CLIENT`, `COUNTERPARTY`, `OTHER`) con `normalized_name` calculado exclusivamente por una única función en Java (`LegalNameNormalizer`), manteniendo doble escritura con `expedientes.client_name` y `expedientes.counterparty_name`.
 2. **Aprobación de contenido jurídico orientativo:** El `ADMIN` / titular de cada espacio aprueba las plantillas/reglas orientativas antes de habilitarlas en su espacio (con cita normativa y fecha de verificación).
 3. **Invitación de cuentas individuales existentes (C6):** Permitido invitar a una persona con cuenta `INDIVIDUAL` previa a espacios de una organización activa, conservando su espacio personal raíz aislado y exigiendo MFA / `mfa_at` reciente para operar y cambiar de espacio.
-4. **Salida a `main` (enmendada 13-dic-2026):** Se autoriza salida a `main` en `v2.3.0` con `F0` cerrada/auditada + `L1` (`GET /api/v1/legal/expedientes/{id}/security-summary`), manteniendo los módulos en desarrollo detrás del guard `LEGAL` y de la bandera `seguridad_despacho` (propuesta `Q12` aprobada). `L2`–`L3` salen en `v2.4.0` y `L4`–`L5` en `v2.5.0`.
+4. **Salida a `main` (actualizada 14-dic-2026):** `F0` y `L1`–`L5` completos salieron integrados y alineados en `v2.3.0` (migraciones `V36`–`V39`, 18 rutas bajo `/api/v1/legal/**` cubiertas por el guard `LEGAL`, más la pestaña `seguridad_despacho` aprobada en `Q12`).
 
 ---
 

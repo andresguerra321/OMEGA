@@ -9,14 +9,25 @@ export function CommercialDocumentsPanel({ authenticated = false, compact = fals
   const [busy, setBusy] = useState(false);
   const [registrationConsent, setRegistrationConsent] = useState(false);
   const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
   const dialog = useRef(null);
   useEffect(() => {
     let current = true;
-    Promise.all([apiFetch('/public/commercial', { skipAuth: true }), authenticated ? apiFetch('/commercial/acceptance') : Promise.resolve({ accepted: false })])
+    setError('');
+    Promise.all([
+      apiFetch('/public/commercial', { skipAuth: true, timeoutMs: 8000 }),
+      authenticated ? apiFetch('/commercial/acceptance', { timeoutMs: 8000 }) : Promise.resolve({ accepted: false }),
+    ])
       .then(([data, consent]) => { if (current) { setConfig(data); setAccepted(consent.accepted); } })
-      .catch(err => { if (current) setError(err.message); });
+      .catch(err => {
+        if (!current) return;
+        const msg = !authenticated && err?.status === 401
+          ? 'Los documentos del servicio no están disponibles temporalmente. Intenta de nuevo en unos segundos.'
+          : (err?.message || 'No se pudieron cargar los documentos del servicio.');
+        setError(msg);
+      });
     return () => { current = false; };
-  }, [authenticated]);
+  }, [authenticated, reloadTick]);
   useEffect(() => { if (selected && dialog.current && !dialog.current.open) dialog.current.showModal(); }, [selected]);
   return <section className={compact ? 'space-y-2 text-xs' : 'space-y-4 text-sm'}>
     {!compact && <h2 className="text-lg font-semibold text-white/90">Documentos del servicio</h2>}
@@ -36,7 +47,18 @@ export function CommercialDocumentsPanel({ authenticated = false, compact = fals
         <button type="button" disabled={busy} className="rounded-lg border border-white/[0.07] bg-[#141923]/75 px-3 py-2 text-white/85 disabled:opacity-40"
           onClick={async () => { setBusy(true); setError(''); try { await apiFetch('/commercial/acceptance', { method: 'POST', body: { version: config.version } }); setAccepted(true); } catch (err) { setError(err.message); } finally { setBusy(false); } }}>Aceptar términos y tratamiento de datos</button>}
     </div>}
-    {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
+    {error && (
+      <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-rose-400">
+        <span>{error}</span>
+        <button
+          type="button"
+          onClick={() => setReloadTick((n) => n + 1)}
+          className="underline underline-offset-2 text-white/75 hover:text-white cursor-pointer"
+        >
+          Reintentar
+        </button>
+      </div>
+    )}
     <dialog ref={dialog} onClose={() => setSelected('')} aria-labelledby="commercial-document-title"
       className="m-auto max-h-[85vh] w-[min(760px,94vw)] rounded-2xl border border-white/[0.07] bg-[#0F131B] p-6 text-white/85 backdrop:bg-black/70">
       <div className="flex items-center justify-between gap-4"><h3 id="commercial-document-title" className="font-semibold">{selected === 'terms' ? 'Términos y condiciones' : 'Privacidad y tratamiento de datos'}</h3>

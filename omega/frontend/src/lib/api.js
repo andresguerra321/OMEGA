@@ -45,19 +45,59 @@ function shouldIncludeCredentials() {
   return typeof window !== 'undefined' && window.location?.protocol !== 'file:';
 }
 
+const CLOUD_ORIGIN_ERROR_MSG =
+  'Modo Cloud Managed requiere OMEGA_BACKEND_URL con un origen HTTPS válido (por ejemplo, https://api.tu-dominio.com).';
+
+function parseAllowedRuntimeOrigin(rawOrigin, { requireHttps = false } = {}) {
+  if (!rawOrigin || typeof rawOrigin !== 'string') return '';
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  if (trimmed.replace(/\/+$/, '').endsWith(':0')) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      (parsed.pathname !== '/' && parsed.pathname !== '') ||
+      parsed.port === '0' ||
+      !parsed.hostname ||
+      parsed.hostname.startsWith('.') ||
+      parsed.hostname.includes('..') ||
+      parsed.origin === 'null'
+    ) {
+      return '';
+    }
+    if (parsed.protocol === 'https:') {
+      return parsed.origin;
+    }
+    if (
+      !requireHttps &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '';
+}
+
+let runtimeOriginBlockedReason = '';
+
 function resolveApiOrigin() {
   if (typeof window !== 'undefined' && (window.location?.protocol === 'file:' || isTauriDesktopContext())) {
     const params = new URLSearchParams(window.location?.search || '');
-    const rawCloud = params.get('omegaCloudOrigin');
-    if (rawCloud) {
-      try {
-        const parsed = new URL(rawCloud);
-        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
-          return parsed.origin;
-        }
-      } catch {
-        // Ignore invalid cloud origin and fall back to local port
+    if (params.has('omegaCloudOrigin')) {
+      const rawCloud = params.get('omegaCloudOrigin') || '';
+      const validCloud = parseAllowedRuntimeOrigin(rawCloud, { requireHttps: true });
+      if (validCloud) {
+        return validCloud;
       }
+      runtimeOriginBlockedReason = CLOUD_ORIGIN_ERROR_MSG;
+      return '';
     }
     const raw = params.get('omegaBackendPort');
     const port = /^\d{4,5}$/.test(raw || '') && Number(raw) >= 1024 && Number(raw) <= 65535 ? Number(raw) : 8080;
@@ -70,8 +110,36 @@ function resolveApiOrigin() {
   return '';
 }
 
-const API_ORIGIN = resolveApiOrigin();
-const API_V1 = `${API_ORIGIN}/api/v1`;
+let runtimeApiOrigin = resolveApiOrigin();
+
+export function getApiOrigin() {
+  return runtimeApiOrigin;
+}
+
+export function isRuntimeApiOriginBlocked() {
+  return Boolean(runtimeOriginBlockedReason);
+}
+
+export function blockRuntimeApiOrigin(reason = CLOUD_ORIGIN_ERROR_MSG) {
+  runtimeOriginBlockedReason = String(reason || CLOUD_ORIGIN_ERROR_MSG);
+  runtimeApiOrigin = '';
+}
+
+export function configureRuntimeApiOrigin(rawOrigin, options = {}) {
+  const normalized = parseAllowedRuntimeOrigin(rawOrigin, options);
+  if (normalized) {
+    runtimeOriginBlockedReason = '';
+    runtimeApiOrigin = normalized;
+    return runtimeApiOrigin;
+  }
+  return '';
+}
+
+export function resetRuntimeApiOriginForTests() {
+  runtimeOriginBlockedReason = '';
+  runtimeApiOrigin = resolveApiOrigin();
+  return runtimeApiOrigin;
+}
 
 export async function prepareDesktopHostSensor() {
   const status = await getHostRealtimeStatus();
@@ -271,8 +339,49 @@ export function openBillingPlans(reason = '') {
   }
 }
 
-export async function apiFetch(path, { method = 'GET', body, headers = {}, skipAuth = false, rawUrl = false, responseType = 'json', creditLimit } = {}) {
-  const url = rawUrl ? path : `${API_V1}${path}`;
+function raceWithAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+function buildNetworkOrTimeoutError(networkErr, timedOut) {
+  const targetLabel = runtimeApiOrigin || (typeof window !== 'undefined' ? window.location?.origin : '') || 'el servidor configurado';
+  const err = new Error(
+    timedOut
+      ? `El servidor (${targetLabel}) tardó demasiado en responder. Verifica que esté disponible e inténtalo de nuevo.`
+      : `No se pudo conectar con el servidor de OMEGA (${targetLabel}). Si acabas de guardar ajustes o iniciar OMEGA, espera unos segundos a que termine de arrancar e inténtalo de nuevo.`
+  );
+  err.cause = networkErr;
+  err.isNetworkError = true;
+  err.isTimeout = Boolean(timedOut);
+  return err;
+}
+
+export async function apiFetch(path, { method = 'GET', body, headers = {}, skipAuth = false, rawUrl = false, responseType = 'json', creditLimit, timeoutMs = 25000 } = {}) {
+  if (!rawUrl && runtimeOriginBlockedReason) {
+    const err = new Error(runtimeOriginBlockedReason);
+    err.isConfigError = true;
+    err.isNetworkError = true;
+    throw err;
+  }
+  const deadlineAt = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+  const url = rawUrl ? path : `${runtimeApiOrigin}/api/v1${path}`;
   const reqHeaders = new Headers(headers);
   if (creditLimit !== undefined) reqHeaders.set('X-Omega-Credit-Limit', String(creditLimit));
   const session = getAuthSession();
@@ -286,7 +395,8 @@ export async function apiFetch(path, { method = 'GET', body, headers = {}, skipA
 
   if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method.toUpperCase())
       && !bearerOnly && !/^Bearer \S/.test(reqHeaders.get('Authorization') || '')) {
-    const csrf = await apiFetch('/auth/csrf', { skipAuth: true });
+    const csrfTimeoutMs = deadlineAt > 0 ? Math.max(1, deadlineAt - Date.now()) : 0;
+    const csrf = await apiFetch('/auth/csrf', { skipAuth: true, timeoutMs: csrfTimeoutMs });
     if (!csrf?.token || csrf.headerName !== 'X-XSRF-TOKEN') {
       throw new Error('No se pudo obtener la protección de la sesión. Vuelve a intentarlo.');
     }
@@ -302,32 +412,65 @@ export async function apiFetch(path, { method = 'GET', body, headers = {}, skipA
     finalBody = JSON.stringify(body);
   }
 
+  const remainingMs = deadlineAt > 0 ? Math.max(1, deadlineAt - Date.now()) : 0;
+  const controller = typeof AbortController !== 'undefined' && remainingMs > 0 ? new AbortController() : null;
+  let timedOut = false;
+  const timerId = controller
+    ? setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, remainingMs)
+    : null;
+
   let response;
-  try {
-    response = await fetch(url, {
-      method,
-      headers: reqHeaders,
-      body: finalBody,
-      credentials: bearerOnly ? 'omit' : shouldIncludeCredentials() ? 'include' : 'same-origin',
-    });
-  } catch (networkErr) {
-    const err = new Error(
-      'No se pudo conectar con el núcleo backend (:8080). Si acabas de guardar ajustes o iniciar OMEGA, espera unos segundos a que termine de arrancar e inténtalo de nuevo.'
-    );
-    err.cause = networkErr;
-    err.isNetworkError = true;
-    throw err;
-  }
-
-  if (response.ok && responseType === 'blob') return response.blob();
-
   let parsed = null;
-  const contentType = response.headers.get('content-type') || '';
-  if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
-    parsed = await response.json().catch(() => null);
-  } else {
-    const txt = await response.text().catch(() => '');
-    parsed = txt ? { message: txt } : null;
+  try {
+    try {
+      response = await raceWithAbort(
+        fetch(url, {
+          method,
+          headers: reqHeaders,
+          body: finalBody,
+          credentials: bearerOnly ? 'omit' : shouldIncludeCredentials() ? 'include' : 'same-origin',
+          ...(controller ? { signal: controller.signal } : {}),
+        }),
+        controller?.signal
+      );
+    } catch (networkErr) {
+      throw buildNetworkOrTimeoutError(networkErr, timedOut || controller?.signal?.aborted);
+    }
+
+    if (response.ok && responseType === 'blob') {
+      try {
+        return await raceWithAbort(response.blob(), controller?.signal);
+      } catch (bodyErr) {
+        throw buildNetworkOrTimeoutError(bodyErr, timedOut || controller?.signal?.aborted);
+      }
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json') || contentType.includes('application/problem+json')) {
+      try {
+        parsed = await raceWithAbort(response.json(), controller?.signal);
+      } catch (bodyErr) {
+        if (timedOut || controller?.signal?.aborted) {
+          throw buildNetworkOrTimeoutError(bodyErr, true);
+        }
+        parsed = null;
+      }
+    } else {
+      try {
+        const txt = await raceWithAbort(response.text(), controller?.signal);
+        parsed = txt ? { message: txt } : null;
+      } catch (bodyErr) {
+        if (timedOut || controller?.signal?.aborted) {
+          throw buildNetworkOrTimeoutError(bodyErr, true);
+        }
+        parsed = null;
+      }
+    }
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 
   if (!response.ok) {
@@ -985,8 +1128,8 @@ export async function createTenantUser({ email, password, fullName, role }) {
   });
 }
 
-export async function fetchCurrentPrincipal() {
-  return apiFetch('/auth/me');
+export async function fetchCurrentPrincipal({ timeoutMs = 8000 } = {}) {
+  return apiFetch('/auth/me', { timeoutMs });
 }
 
 // ---------- Expedientes & Zero-Retention PDFs ----------
@@ -1332,15 +1475,23 @@ export async function verifyAuditChain() {
   return apiFetch('/audit-logs/verify');
 }
 
-export async function fetchApiHealth() {
+export async function fetchApiHealth({ timeoutMs = 5000 } = {}) {
+  if (runtimeOriginBlockedReason) return { status: 'down', blocked: true };
+  const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
+  const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const res = await fetch(`${API_ORIGIN}/actuator/health`);
+    const res = await raceWithAbort(
+      fetch(`${runtimeApiOrigin}/actuator/health`, controller ? { signal: controller.signal } : undefined),
+      controller?.signal
+    );
     if (!res.ok) return { status: 'down' };
-    const data = await res.json();
+    const data = await raceWithAbort(res.json(), controller?.signal);
     const isUp = data?.status === 'UP' || data?.status === 'ok';
     return { status: isUp ? 'ok' : 'degraded', raw: data };
   } catch {
     return { status: 'down' };
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
   }
 }
 

@@ -119,6 +119,7 @@ export function AuthAccessForm({
 
   const [recoverForm, setRecoverForm] = useState({
     email: '',
+    tenantSlug: '',
     code: '',
     newPassword: '',
     confirmPassword: '',
@@ -347,7 +348,7 @@ export function AuthAccessForm({
     try {
       const res = await requestPasswordReset({
         email: cleanEmail,
-        tenantSlug: loginForm.tenantSlug,
+        tenantSlug: recoverForm.tenantSlug.trim(),
       });
       setRecoverForm((p) => ({
         ...p,
@@ -397,13 +398,14 @@ export function AuthAccessForm({
         email: recoverForm.email,
         code: cleanCode,
         newPassword: recoverForm.newPassword,
-        tenantSlug: loginForm.tenantSlug,
+        tenantSlug: recoverForm.tenantSlug.trim(),
       });
       const recoveredEmail = recoverForm.email;
       const doneMsg = res?.message || 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.';
       setLoginForm((p) => ({ ...p, email: recoveredEmail, password: '' }));
       setRecoverForm({
         email: recoveredEmail,
+        tenantSlug: recoverForm.tenantSlug.trim(),
         code: '',
         newPassword: '',
         confirmPassword: '',
@@ -514,7 +516,7 @@ export function AuthAccessForm({
 
   return (
     <div className={compact ? 'space-y-3.5' : 'space-y-4'}>
-      {reasonMessage && (
+      {reasonMessage && reasonMessage !== errorMsg && (
         <div className="motion-safe:animate-fade-up rounded-[10px] border border-[#2F6FED]/45 bg-[#2F6FED]/14 px-3.5 py-2.5 text-[12.5px] text-[#F2F2F4]">
           {reasonMessage}
         </div>
@@ -797,12 +799,26 @@ export function AuthAccessForm({
           )}
 
           <div>
-            <label
-              htmlFor={`${uid}-recover-email`}
-              className={`block text-[11.5px] font-medium mb-1.5 ${labelTone}`}
-            >
-              Correo electrónico registrado
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label
+                htmlFor={`${uid}-recover-email`}
+                className={`block text-[11.5px] font-medium ${labelTone}`}
+              >
+                Correo electrónico registrado
+              </label>
+              {recoverForm.step === 'confirm' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorState({ tab: 'recover', message: '' });
+                    setRecoverForm((p) => ({ ...p, step: 'request', code: '', statusMessage: '' }));
+                  }}
+                  className="text-[11px] text-[#8BB2FF] hover:underline cursor-pointer"
+                >
+                  Cambiar correo
+                </button>
+              )}
+            </div>
             <div className="group relative flex items-center">
               <Mail className="h-3.5 w-3.5 text-[#9FA6B8] group-focus-within:text-[#6EA0FF] transition-all duration-150 absolute left-3.5 pointer-events-none" />
               <input
@@ -816,6 +832,23 @@ export function AuthAccessForm({
                 className={`w-full h-10 pl-9.5 pr-3.5 rounded-[10px] border text-[13px] text-[#F2F2F4] focus:outline-none transition-all duration-200 disabled:opacity-65 ${inputSurface}`}
               />
             </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${uid}-recover-tenant`}
+              className={`block text-[11.5px] font-medium mb-1.5 ${labelTone}`}
+            >
+              Organización (solo si tu correo pertenece a varias)
+            </label>
+            <input
+              id={`${uid}-recover-tenant`}
+              type="text"
+              value={recoverForm.tenantSlug}
+              onChange={(e) => setRecoverForm((p) => ({ ...p, tenantSlug: e.target.value }))}
+              placeholder="Ej. mi-despacho (opcional)"
+              className={`w-full h-10 px-3.5 rounded-[10px] border text-[13px] text-[#F2F2F4] focus:outline-none transition-all duration-200 ${inputSurface}`}
+            />
           </div>
 
           {recoverForm.step === 'request' && !authConfig.smtpConfigured && (

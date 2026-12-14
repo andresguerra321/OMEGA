@@ -105,4 +105,54 @@ class AccountRecoveryTest {
         verify(users, times(1)).save(user);
         verify(user).setPasswordHash("new-hash");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ambiguousEmailAcrossMultipleOrganizationsRequiresExplicitTenantSlugAndRecoversExactAccount() {
+        var secondUser = mock(UserEntity.class);
+        UUID secondUserId = UUID.randomUUID();
+        UUID secondTenantId = UUID.randomUUID();
+        when(secondUser.getId()).thenReturn(secondUserId);
+        when(secondUser.getTenantId()).thenReturn(secondTenantId);
+        when(secondUser.isActive()).thenReturn(true);
+
+        when(users.findAllActiveByEmailIgnoreCase("shared@example.org")).thenReturn(List.of(user, secondUser));
+
+        var ambiguousConfirm = new PasswordResetConfirmRequest("shared@example.org", "b".repeat(48), "New-password-123", "");
+        var ex = assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> service.confirmReset(ambiguousConfirm)
+        );
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        assertNotNull(ex.getReason());
+        assertTrue(ex.getReason().contains("varias organizaciones"));
+        verify(users, never()).save(any());
+
+        // Con SMTP activo, la solicitud sin organización tampoco elige la primera cuenta a ciegas
+        var sender = mock(org.springframework.mail.javamail.JavaMailSender.class);
+        var mailService = new PasswordResetService(users, tenants, encoder, jdbc, audit, sender,
+                "smtp.example.org", "sender@example.org", "sender@example.org");
+        var reqEx = assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> mailService.requestReset(new PasswordResetRequest("shared@example.org", null))
+        );
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, reqEx.getStatusCode());
+
+        // Al indicar el tenantSlug exacto, recupera únicamente la cuenta de esa organización
+        var targetTenant = mock(com.omega.platform.domain.TenantEntity.class);
+        when(targetTenant.getId()).thenReturn(secondTenantId);
+        when(tenants.findBySlugAndActiveTrue("despacho-dos")).thenReturn(Optional.of(targetTenant));
+        when(users.findByTenantIdAndEmailIgnoreCase(secondTenantId, "shared@example.org"))
+                .thenReturn(Optional.of(secondUser));
+        when(jdbc.query(anyString(), any(RowMapper.class), eq(secondUserId), anyString())).thenReturn(List.of());
+        when(jdbc.update(contains("DELETE FROM omega_rag.account_recovery_keys"), eq(secondUserId), anyString()))
+                .thenReturn(1);
+        when(encoder.encode("New-password-123")).thenReturn("second-hash");
+
+        var scopedConfirm = new PasswordResetConfirmRequest("shared@example.org", "b".repeat(48), "New-password-123", "despacho-dos");
+        assertTrue(service.confirmReset(scopedConfirm).ok());
+        verify(users, never()).save(user);
+        verify(users, times(1)).save(secondUser);
+        verify(secondUser).setPasswordHash("second-hash");
+    }
 }
