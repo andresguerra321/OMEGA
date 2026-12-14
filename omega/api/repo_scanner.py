@@ -163,7 +163,7 @@ _CREDENTIAL_RULES: tuple[tuple[str, str, re.Pattern[str], str], ...] = (
 )
 
 _ENTROPY_ASSIGNMENT = re.compile(
-    r"(?i)\b[A-Z0-9_]*(?:TOKEN|API_KEY|SECRET|PASSWORD)[A-Z0-9_]*[\"']?\s*[:=]\s*"
+    r"(?i)\b[A-Z0-9_]{0,32}(?:TOKEN|API_KEY|SECRET|PASSWORD)[A-Z0-9_]{0,32}[\"']?[ \t]{0,8}[:=][ \t]{0,8}"
     r"[\"']([A-Za-z0-9+/=_-]{24,160})[\"']"
 )
 

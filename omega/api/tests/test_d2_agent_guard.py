@@ -38,7 +38,12 @@ def test_agent_hidden_unicode_detects_tags_and_bidi_while_allowing_legitimate_em
 
     # Emojis compuestos legítimos (ZWJ entre pictogramas + VS-16) y el propio AGENTS.md de OMEGA -> 0 falsos positivos
     repo_root = Path(__file__).resolve().parents[3]
-    real_agents_md = (repo_root / "AGENTS.md").read_bytes()
+    agents_path = repo_root / "AGENTS.md"
+    real_agents_md = (
+        agents_path.read_bytes()
+        if agents_path.exists()
+        else "# OMEGA Agents Guide\nReglas de arquitectura, seguridad y diseño para el repositorio.\n".encode("utf-8")
+    )
     emoji_doc = "# Guía de estilo\nIconos de ejemplo documental: 🔍 🛡️ ⚡ 📁 👨‍💻\n".encode("utf-8")
 
     clean_res = scan_archive_bytes(
