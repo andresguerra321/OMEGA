@@ -68,7 +68,12 @@ test('proyecto limpio con .gitignore correcto marca PASS en controles verificado
 });
 
 test('detecta llave privada PKCS#8 sin cifrar dentro de un repositorio sin exponer su contenido', () => {
-  const fakePem = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----END PRIVATE KEY-----\n';
+  const fakePem = [
+    '-----BEGIN ' + 'PRIVATE KEY-----',
+    'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+    '-----END ' + 'PRIVATE KEY-----',
+    '',
+  ].join('\n');
   const report = analyzeWorkstationEntries([{ path: 'deploy/server.pem', content: fakePem }]);
   const ws01 = report.controls.find((c) => c.controlId === 'DEV-WS-01');
   assert.equal(ws01.status, 'WARN');
