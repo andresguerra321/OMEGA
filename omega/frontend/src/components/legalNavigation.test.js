@@ -29,7 +29,7 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
       assert.equal(labels.some(label => label?.startsWith('Amenazas')), profile !== 'LEGAL');
       assert.equal(labels.some(label => label?.startsWith('Cuenta')), true);
       assert.equal(labels.some(label => label?.startsWith('CLI')), false);
-      assert.equal(labels.some(label => label?.startsWith('Seguridad')), false);
+      assert.equal(labels.some(label => label?.startsWith('Seguridad')), profile === 'LEGAL');
       if (profile === 'LEGAL') assert.match(html, /aria-current="page"/);
       dom.window.close();
     }
@@ -76,7 +76,9 @@ test('navegación por perfil y estados reales de Expedientes', async (t) => {
     assert.match(document.body.textContent, /Se envía a Groq/);
     globalThis.fetch = async url => String(url).endsWith('/policy') ? json(policy) : String(url).endsWith('/metadata') ? json(synthetic) : json(emptyPage);
     await act(async () => findButton('Caso sintético').click());
-    assert.equal(document.querySelectorAll('[role="tab"]').length, 6);
+    assert.equal(document.querySelectorAll('[role="tab"]').length, 8);
+    assert.ok(document.getElementById('legal-tab-security'));
+    assert.ok(document.getElementById('legal-tab-matrix'));
     assert.ok(document.getElementById('legal-tab-timeline'));
     assert.match(document.body.textContent, /aún no tiene documentos/);
     await act(async () => document.querySelector('[role="tab"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
