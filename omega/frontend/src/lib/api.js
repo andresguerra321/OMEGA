@@ -45,15 +45,35 @@ function shouldIncludeCredentials() {
   return typeof window !== 'undefined' && window.location?.protocol !== 'file:';
 }
 
-function parseAllowedRuntimeOrigin(rawOrigin) {
+const CLOUD_ORIGIN_ERROR_MSG =
+  'Modo Cloud Managed requiere OMEGA_BACKEND_URL con un origen HTTPS válido (por ejemplo, https://api.tu-dominio.com).';
+
+function parseAllowedRuntimeOrigin(rawOrigin, { requireHttps = false } = {}) {
   if (!rawOrigin || typeof rawOrigin !== 'string') return '';
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed.length > 2048) return '';
+  if (trimmed.replace(/\/+$/, '').endsWith(':0')) return '';
   try {
-    const parsed = new URL(rawOrigin.trim());
-    if (parsed.username || parsed.password) return '';
+    const parsed = new URL(trimmed);
+    if (
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      (parsed.pathname !== '/' && parsed.pathname !== '') ||
+      parsed.port === '0' ||
+      !parsed.hostname ||
+      parsed.hostname.startsWith('.') ||
+      parsed.hostname.includes('..') ||
+      parsed.origin === 'null'
+    ) {
+      return '';
+    }
     if (parsed.protocol === 'https:') {
       return parsed.origin;
     }
     if (
+      !requireHttps &&
       parsed.protocol === 'http:' &&
       (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
     ) {
@@ -65,15 +85,19 @@ function parseAllowedRuntimeOrigin(rawOrigin) {
   return '';
 }
 
+let runtimeOriginBlockedReason = '';
+
 function resolveApiOrigin() {
   if (typeof window !== 'undefined' && (window.location?.protocol === 'file:' || isTauriDesktopContext())) {
     const params = new URLSearchParams(window.location?.search || '');
-    const rawCloud = params.get('omegaCloudOrigin');
-    if (rawCloud) {
-      const validCloud = parseAllowedRuntimeOrigin(rawCloud);
-      if (validCloud && validCloud.startsWith('https://')) {
+    if (params.has('omegaCloudOrigin')) {
+      const rawCloud = params.get('omegaCloudOrigin') || '';
+      const validCloud = parseAllowedRuntimeOrigin(rawCloud, { requireHttps: true });
+      if (validCloud) {
         return validCloud;
       }
+      runtimeOriginBlockedReason = CLOUD_ORIGIN_ERROR_MSG;
+      return '';
     }
     const raw = params.get('omegaBackendPort');
     const port = /^\d{4,5}$/.test(raw || '') && Number(raw) >= 1024 && Number(raw) <= 65535 ? Number(raw) : 8080;
@@ -92,9 +116,19 @@ export function getApiOrigin() {
   return runtimeApiOrigin;
 }
 
-export function configureRuntimeApiOrigin(rawOrigin) {
-  const normalized = parseAllowedRuntimeOrigin(rawOrigin);
+export function isRuntimeApiOriginBlocked() {
+  return Boolean(runtimeOriginBlockedReason);
+}
+
+export function blockRuntimeApiOrigin(reason = CLOUD_ORIGIN_ERROR_MSG) {
+  runtimeOriginBlockedReason = String(reason || CLOUD_ORIGIN_ERROR_MSG);
+  runtimeApiOrigin = '';
+}
+
+export function configureRuntimeApiOrigin(rawOrigin, options = {}) {
+  const normalized = parseAllowedRuntimeOrigin(rawOrigin, options);
   if (normalized) {
+    runtimeOriginBlockedReason = '';
     runtimeApiOrigin = normalized;
     return runtimeApiOrigin;
   }
@@ -102,6 +136,7 @@ export function configureRuntimeApiOrigin(rawOrigin) {
 }
 
 export function resetRuntimeApiOriginForTests() {
+  runtimeOriginBlockedReason = '';
   runtimeApiOrigin = resolveApiOrigin();
   return runtimeApiOrigin;
 }
@@ -339,6 +374,12 @@ function buildNetworkOrTimeoutError(networkErr, timedOut) {
 }
 
 export async function apiFetch(path, { method = 'GET', body, headers = {}, skipAuth = false, rawUrl = false, responseType = 'json', creditLimit, timeoutMs = 25000 } = {}) {
+  if (!rawUrl && runtimeOriginBlockedReason) {
+    const err = new Error(runtimeOriginBlockedReason);
+    err.isConfigError = true;
+    err.isNetworkError = true;
+    throw err;
+  }
   const deadlineAt = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const url = rawUrl ? path : `${runtimeApiOrigin}/api/v1${path}`;
   const reqHeaders = new Headers(headers);
@@ -1435,6 +1476,7 @@ export async function verifyAuditChain() {
 }
 
 export async function fetchApiHealth({ timeoutMs = 5000 } = {}) {
+  if (runtimeOriginBlockedReason) return { status: 'down', blocked: true };
   const controller = typeof AbortController !== 'undefined' && timeoutMs > 0 ? new AbortController() : null;
   const timerId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {

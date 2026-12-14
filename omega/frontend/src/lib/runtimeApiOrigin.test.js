@@ -18,9 +18,14 @@ test('configureRuntimeApiOrigin enruta Cloud Managed HTTPS para salud y auth sin
     assert.equal(configured, 'https://cloud.omega.example');
     assert.equal(getApiOrigin(), 'https://cloud.omega.example');
 
-    // Rechaza orígenes remotos sin HTTPS o con credenciales embebidas
+    // Rechaza orígenes remotos sin HTTPS, rutas/queries sobrantes, hosts mal formados o credenciales embebidas
     assert.equal(configureRuntimeApiOrigin('http://evil.example:8080'), '');
     assert.equal(configureRuntimeApiOrigin('https://user:pass@cloud.omega.example'), '');
+    assert.equal(configureRuntimeApiOrigin('https://[invalid]'), '');
+    assert.equal(configureRuntimeApiOrigin('https://cloud.omega.example/api/v1'), '');
+    assert.equal(configureRuntimeApiOrigin('https://cloud.omega.example?foo=1'), '');
+    assert.equal(configureRuntimeApiOrigin('https://cloud.omega.example:0'), '');
+    assert.equal(configureRuntimeApiOrigin('http://127.0.0.1:8080', { requireHttps: true }), '');
     assert.equal(getApiOrigin(), 'https://cloud.omega.example');
 
     globalThis.fetch = async (url) => {

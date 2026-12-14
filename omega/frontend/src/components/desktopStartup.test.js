@@ -157,3 +157,44 @@ test('Cloud Managed config error displays cloud heading and retry never referenc
   await act(async () => container.querySelector('button').click());
   await waitFor(login);
 });
+
+test('Cloud Managed ready payload with malformed host https://[invalid] fails closed before sending any request to 127.0.0.1:8080', async () => {
+  const { apiFetch, fetchApiHealth, isRuntimeApiOriginBlocked, resetRuntimeApiOriginForTests } = await import('../lib/api.js');
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('Must never call fetch when Cloud Managed origin is invalid');
+  };
+  try {
+    resetRuntimeApiOriginForTests();
+    window.__TAURI_INTERNALS__ = {
+      invoke: async () => ({
+        state: 'ready',
+        action: 'cloud_managed',
+        backendUrl: 'https://[invalid]',
+        message: 'Modo Cloud Managed activo.',
+      }),
+    };
+    await act(async () => root.render(createElement(Application, { intervalMs: 200 })));
+    await waitFor(() => container.querySelector('[role="alert"]'));
+    assert.match(container.textContent, /Configuración de servidor remoto no válida/);
+    assert.equal(login(), null);
+    assert.equal(isRuntimeApiOriginBlocked(), true);
+
+    const health = await fetchApiHealth();
+    assert.equal(health.status, 'down');
+    assert.equal(health.blocked, true);
+    await assert.rejects(
+      () => apiFetch('/auth/me', { skipAuth: true }),
+      (err) => {
+        assert.equal(err.isConfigError, true);
+        return true;
+      }
+    );
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetRuntimeApiOriginForTests();
+  }
+});
