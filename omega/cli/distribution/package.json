@@ -1,6 +1,6 @@
 {
   "name": "@omega-security/cli",
-  "version": "2.4.0",
+  "version": "2.3.0",
   "description": "CLI de OMEGA para revisión estática de repositorios y dependencias",
   "license": "UNLICENSED",
   "repository": {

@@ -3,7 +3,7 @@
   "displayName": "OMEGA Seguridad de Código",
   "publisher": "omega-security",
   "description": "Revisión estática local del espacio con OMEGA CLI",
-  "version": "0.1.0",
+  "version": "2.3.0",
   "license": "UNLICENSED",
   "repository": {"type": "git", "url": "https://github.com/andresguerra321/OMEGA.git"},
   "engines": { "vscode": "^1.85.0" },
