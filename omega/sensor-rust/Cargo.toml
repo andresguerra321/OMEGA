@@ -1,6 +1,6 @@
 [package]
 name = "omega-sensor"
-version = "2.0.8"
+version = "2.3.0"
 edition = "2021"
 description = "OMEGA native host telemetry and Anti-Infostealer resident sensor (Rust)"
 

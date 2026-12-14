@@ -18,11 +18,37 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 class GitHubAppIntegrationTest {
+
+    @Test
+    void retryRecordsPublicationFailureOnlyAfterTheScanCompletes() {
+        var deliveries = mock(GitHubWebhookDeliveryRepository.class);
+        var scanner = mock(GitHubPullRequestScannerService.class);
+        var service = new GitHubAppIntegrationService(
+                mock(GitHubAppInstallationRepository.class), mock(GitHubOAuthStateRepository.class),
+                deliveries, mock(GitHubApiClient.class), mock(AuditLogService.class),
+                new ObjectMapper(), "test");
+        ReflectionTestUtils.setField(service, "prScannerService", scanner);
+        var job = new CompletableFuture<Void>();
+        when(deliveries.findRetryableFailedDeliveries(3, 20)).thenReturn(List.of(
+                new GitHubWebhookDeliveryRepository.FailedDeliveryRecord(
+                        "delivery-1", "pull_request", "{\"installation\":{\"id\":42}}", 1)));
+        when(deliveries.tryRecordDelivery("delivery-1", GitHubAppIntegrationService.DELIVERY_RETENTION_HOURS))
+                .thenReturn(true);
+        when(scanner.submitPullRequestWebhook(eq(42L), anyMap())).thenReturn(job);
+
+        service.reconcileFailedDeliveries();
+        verify(scanner, timeout(2000)).submitPullRequestWebhook(eq(42L), anyMap());
+        verify(deliveries, never()).markProcessed("delivery-1");
+        job.completeExceptionally(new GitHubPullRequestScannerService.PublicationFailure(new Exception()));
+        verify(deliveries, timeout(2000)).markPublicationFailed("delivery-1");
+    }
 
     @Test
     void migrationV14ExistsAndIsReversible() throws Exception {

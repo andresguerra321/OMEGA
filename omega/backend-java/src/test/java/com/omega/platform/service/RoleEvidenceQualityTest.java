@@ -32,6 +32,20 @@ class RoleEvidenceQualityTest {
         var guide=DevRemediationGuide.forFinding("NPM-POSTINSTALL-EXEC-01","package.json:scripts.postinstall");
         assertThat(String.join(" ",guide.steps())).contains("hook","package.json:scripts.postinstall");
         assertThat(String.join(" ",DevRemediationGuide.forFinding("PKG-MALICIOUS-ADVISORY-01","package.json").steps())).contains("no se inventa una versión segura");
+
+        for (String rule : List.of(
+                "GHA-UNPINNED-ACTION-01", "GHA-PRT-CHECKOUT-01", "GHA-EXPR-INJECTION-01", "GHA-PERMS-BROAD-01",
+                "DOCKER-CURL-PIPE-SH-01", "DOCKER-ROOT-USER-01", "DOCKER-LATEST-TAG-01", "DOCKER-ADD-REMOTE-01",
+                "OWASP-A01-PATH-TRAVERSAL-01", "OWASP-A02-WEAK-CRYPTO-01", "OWASP-A03-SQL-INJECTION-01",
+                "OWASP-A03-CMD-INJECTION-01", "OWASP-A03-UNSAFE-EVAL-01", "OWASP-A05-TLS-VERIFY-DISABLED-01",
+                "OWASP-A05-CORS-WILDCARD-01", "OWASP-A07-JWT-NONE-ALG-01", "OWASP-A08-INSECURE-DESERIALIZATION-01",
+                "OWASP-A10-SSRF-SINK-01", "AGENT-HIDDEN-UNICODE-01", "AGENT-MCP-REMOTE-EXEC-01",
+                "AGENT-MCP-UNPINNED-01", "AGENT-MCP-SECRET-ARGS-01", "AGENT-PERMS-OPEN-01",
+                "AGENT-EXFIL-INSTRUCTION-01")) {
+            var g = DevRemediationGuide.forFinding(rule, "src/App.java:42");
+            assertThat(g.steps()).as("3 pasos deterministas para " + rule).hasSize(3);
+            assertThat(DevRemediationGuide.titleForRule(rule)).isNotEqualTo(rule).isNotBlank();
+        }
     }
     @Test void scannerBreakdownIsUsedWhenIndividualFindingsDoNotRepeatTheirScore() {
         var finding=Map.<String,Object>of("rule_id","NPM-POSTINSTALL-EXEC-01","location","package.json:scripts.postinstall");

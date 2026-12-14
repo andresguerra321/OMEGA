@@ -316,7 +316,11 @@ public class DevProjectService {
             String ruleId = sanitizeText(String.valueOf(f.getOrDefault("rule_id", "UNKNOWN-RULE")), 80);
             String detector = sanitizeText(String.valueOf(f.getOrDefault("detector", "static")), 64);
             String severity = normalizeSeverity(String.valueOf(f.getOrDefault("severity", "LOW")));
-            String title = sanitizeText(String.valueOf(f.getOrDefault("title", ruleId)), 255);
+            String rawTitle = f.get("title") == null ? "" : String.valueOf(f.get("title")).trim();
+            String resolvedTitle = (rawTitle.isEmpty() || rawTitle.equalsIgnoreCase(ruleId))
+                    ? DevRemediationGuide.titleForRule(ruleId)
+                    : rawTitle;
+            String title = sanitizeText(resolvedTitle, 255);
             String location = sanitizeText(String.valueOf(f.getOrDefault("location", f.getOrDefault("file_path", ""))), 300);
             String explanation = sanitizeText(String.valueOf(f.getOrDefault("explanation", f.getOrDefault("summary", ""))), 1200);
             double pts = toDouble(f.get("score"), 0.0);

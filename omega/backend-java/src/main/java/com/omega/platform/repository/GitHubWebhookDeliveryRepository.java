@@ -23,7 +23,7 @@ public class GitHubWebhookDeliveryRepository {
     public static final int DEFAULT_PAYLOAD_TTL_HOURS = 48;
 
     public boolean tryRecordDelivery(String deliveryId, int ttlHours) {
-        return tryRecordDelivery(deliveryId, ttlHours, "", null);
+        return tryRecordDelivery(deliveryId, ttlHours, null, null);
     }
 
     /**
@@ -95,6 +95,18 @@ public class GitHubWebhookDeliveryRepository {
                 """
                 UPDATE omega_rag.github_webhook_deliveries
                 SET status = 'FAILED', retry_count = retry_count + 1
+                WHERE delivery_id = :deliveryId
+                """,
+                Map.of("deliveryId", deliveryId)
+        );
+    }
+
+    public void markPublicationFailed(String deliveryId) {
+        // The analysis already used scan credits. Avoid automatically charging for it again.
+        jdbc.update(
+                """
+                UPDATE omega_rag.github_webhook_deliveries
+                SET status = 'FAILED', retry_count = GREATEST(retry_count, 3)
                 WHERE delivery_id = :deliveryId
                 """,
                 Map.of("deliveryId", deliveryId)

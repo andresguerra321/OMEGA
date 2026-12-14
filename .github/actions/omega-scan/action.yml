@@ -49,7 +49,14 @@ runs:
 
     - name: Instalar dependencias mínimas de la CLI
       shell: bash
-      run: python -m pip install --quiet pydantic jsonschema
+      env:
+        OMEGA_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        OMEGA_CLI_ROOT="$OMEGA_ACTION_PATH"
+        if [[ ! -f "$OMEGA_CLI_ROOT/omega/cli/requirements.lock" ]]; then
+          OMEGA_CLI_ROOT="$OMEGA_ACTION_PATH/../../.."
+        fi
+        python -m pip install --quiet --requirement "$OMEGA_CLI_ROOT/omega/cli/requirements.lock"
 
     - name: Ejecutar OMEGA Repo Scanner
       id: scan
@@ -71,7 +78,11 @@ runs:
           CLI_ARGS+=("--url" "$OMEGA_URL")
         fi
 
-        python "$OMEGA_ACTION_PATH/../../omega/cli/omega_cli.py" "${CLI_ARGS[@]}"
+        OMEGA_CLI_ROOT="$OMEGA_ACTION_PATH"
+        if [[ ! -f "$OMEGA_CLI_ROOT/omega/cli/omega_cli.py" ]]; then
+          OMEGA_CLI_ROOT="$OMEGA_ACTION_PATH/../../.."
+        fi
+        python "$OMEGA_CLI_ROOT/omega/cli/omega_cli.py" "${CLI_ARGS[@]}"
         RC=$?
         echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
 

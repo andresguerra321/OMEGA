@@ -1,17 +1,20 @@
 package com.omega.platform.service;
 
 import com.omega.platform.domain.GitHubAppInstallationEntity;
+import com.omega.platform.domain.DevDependencyEntity;
+import com.omega.platform.domain.DevFindingEntity;
 import com.omega.platform.repository.GitHubAppInstallationRepository;
 import com.omega.platform.repository.GitHubRepoDailyUsageRepository;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -56,12 +59,22 @@ public class GitHubPullRequestScannerService {
             "pnpm-lock.yaml",
             "setup.py",
             "pyproject.toml",
+            "poetry.lock",
             "pom.xml",
             "cargo.toml",
             "cargo.lock",
+            "go.mod",
+            "go.sum",
             "build.gradle",
             "build.gradle.kts"
     );
+
+    private static final Set<String> DELTA_LOCKFILES = Set.of(
+            "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+            "pyproject.toml", "poetry.lock", "cargo.toml", "cargo.lock",
+            "go.mod", "go.sum", "pom.xml"
+    );
+    private static final Pattern SHA40_PATTERN = Pattern.compile("^[0-9a-fA-F]{40}$");
 
     private static final Pattern SECRET_VALUE_PATTERN = Pattern.compile(
             "(omega_scan_[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16}|Bearer\\s+[A-Za-z0-9._-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)",
@@ -76,7 +89,13 @@ public class GitHubPullRequestScannerService {
     private final GitHubRepoDailyUsageRepository dailyUsageRepository;
     private final boolean collaboratorsOnly;
     private final int maxScansPerRepoPerDay;
-    private final ConcurrentHashMap<String, Future<?>> activePrScans = new ConcurrentHashMap<>();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DevPolicyService devPolicyService;
+
+    @Value("${omega.github.check-runs.enabled:${OMEGA_GITHUB_CHECK_RUNS_ENABLED:false}}")
+    private boolean checkRunsFeatureEnabled;
+    private final ConcurrentHashMap<String, CompletableFuture<Void>> activePrScans = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Semaphore> installSemaphores = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicInteger> fallbackDailyCounters = new ConcurrentHashMap<>();
 
@@ -98,7 +117,11 @@ public class GitHubPullRequestScannerService {
         this.maxScansPerRepoPerDay = Math.max(1, maxScansPerRepoPerDay);
     }
 
-    public Future<?> submitPullRequestWebhook(long installationId, Map<String, Object> payload) {
+    public boolean checkRunsEnabled() {
+        return checkRunsFeatureEnabled;
+    }
+
+    public CompletableFuture<Void> submitPullRequestWebhook(long installationId, Map<String, Object> payload) {
         String action = String.valueOf(payload.getOrDefault("action", ""));
         if (!Set.of("opened", "synchronize", "reopened").contains(action)) {
             return CompletableFuture.completedFuture(null);
@@ -112,21 +135,20 @@ public class GitHubPullRequestScannerService {
         String headSha = prMap.get("head") instanceof Map<?, ?> headMap
                 ? String.valueOf(headMap.get("sha"))
                 : "";
+        String baseSha = prMap.get("base") instanceof Map<?, ?> baseMap
+                ? String.valueOf(baseMap.get("sha"))
+                : "";
         String authorAssoc = prMap.get("author_association") instanceof String assoc ? assoc : "";
         if (repoFullName.isBlank() || prNumber <= 0 || headSha.isBlank()) {
             return CompletableFuture.completedFuture(null);
         }
 
         String prKey = installationId + ":" + repoFullName + "#" + prNumber;
-        Future<?> previous = activePrScans.get(prKey);
-        if (previous != null && !previous.isDone()) {
-            previous.cancel(true);
-        }
-
-        CompletableFuture<Void> future = CompletableFuture.runAsync(
-                () -> executePullRequestScan(installationId, repoFullName, prNumber, headSha, authorAssoc)
-        );
-        activePrScans.put(prKey, future);
+        CompletableFuture<Void> future = activePrScans.compute(prKey, (key, previous) ->
+                (previous == null ? CompletableFuture.completedFuture(null) : previous.handle((result, error) -> null))
+                        .thenRunAsync(() -> scanPullRequest(
+                                installationId, repoFullName, prNumber, headSha, baseSha, authorAssoc, true)));
+        future.whenComplete((result, error) -> activePrScans.remove(prKey, future));
         return future;
     }
 
@@ -136,6 +158,24 @@ public class GitHubPullRequestScannerService {
             int prNumber,
             String headSha,
             String authorAssociation
+    ) {
+        executePullRequestScan(installationId, repoFullName, prNumber, headSha, null, authorAssociation);
+    }
+
+    public void executePullRequestScan(
+            long installationId,
+            String repoFullName,
+            int prNumber,
+            String headSha,
+            String baseSha,
+            String authorAssociation
+    ) {
+        scanPullRequest(installationId, repoFullName, prNumber, headSha, baseSha, authorAssociation, false);
+    }
+
+    private void scanPullRequest(
+            long installationId, String repoFullName, int prNumber, String headSha, String baseSha,
+            String authorAssociation, boolean fromWebhook
     ) {
         Optional<GitHubAppInstallationEntity> installOpt = installationRepository.findByInstallationId(installationId);
         if (installOpt.isEmpty() || installOpt.get().getSuspendedAt() != null) {
@@ -148,6 +188,9 @@ public class GitHubPullRequestScannerService {
         );
         if (!sem.tryAcquire()) {
             log.warn("Límite de concurrencia alcanzado para instalación {}", installationId);
+            if (fromWebhook) {
+                throw new IllegalStateException("Instalación ocupada");
+            }
             return;
         }
 
@@ -160,6 +203,11 @@ public class GitHubPullRequestScannerService {
             }
             String installationToken = gitHubApiClient.createInstallationAccessToken(installationId);
 
+            List<String> changedFiles = gitHubApiClient.listPullRequestFiles(installationToken, repoFullName, prNumber);
+            if (!shouldScanChangedFiles(changedFiles)) {
+                return;
+            }
+
             if (collaboratorsOnly && !COLLABORATOR_ASSOCIATIONS.contains(String.valueOf(authorAssociation).toUpperCase())) {
                 gitHubApiClient.upsertPullRequestComment(
                         installationToken,
@@ -168,11 +216,6 @@ public class GitHubPullRequestScannerService {
                         PR_COMMENT_MARKER,
                         buildNoticeComment("Escaneo automático omitido: requiere aprobación de un colaborador del repositorio.")
                 );
-                return;
-            }
-
-            List<String> changedFiles = gitHubApiClient.listPullRequestFiles(installationToken, repoFullName, prNumber);
-            if (!shouldScanChangedFiles(changedFiles)) {
                 return;
             }
 
@@ -211,17 +254,40 @@ public class GitHubPullRequestScannerService {
                 return;
             }
 
-            Map<String, Object> scanResult = sendTarballToWorker(install.getTenantId().toString(), tarball);
+            UUID tenantId = install.getTenantId();
+            boolean deltaRequested = baseSha != null && hasDependencyLockfileChanges(changedFiles);
+            Map<String, Object> delta = deltaRequested
+                    ? computeDependencyDelta(tenantId, installationToken, repoFullName, baseSha, headSha, tarball)
+                    : null;
+            Map<String, Object> scanResult = deltaRequested ? delta : sendTarballToWorker(tenantId.toString(), tarball);
             if (Thread.currentThread().isInterrupted()) {
                 return;
             }
 
             scanCompleted = true;
-            String commentBody = buildPullRequestComment(scanResult);
+            DevPolicyService.PolicyEvaluationResult policy = delta != null && devPolicyService != null
+                    ? evaluateDelta(tenantId, delta) : null;
+            if (policy != null) {
+                scanResult = new java.util.HashMap<>(scanResult);
+                scanResult.put("policy_evaluation", Map.of(
+                        "status", policy.status(), "fail_on_severity", policy.failOnSeverity()));
+            }
+            String commentBody = buildPullRequestComment(scanResult, delta);
             gitHubApiClient.upsertPullRequestComment(
                     installationToken, repoFullName, prNumber, PR_COMMENT_MARKER, commentBody);
+            if (policy != null && checkRunsFeatureEnabled && gitHubApiClient.installationCanWriteChecks(installationId)) {
+                boolean incomplete = delta.get("limitations") instanceof List<?> limitations && !limitations.isEmpty();
+                String conclusion = policy.shouldFailPipeline() ? "failure"
+                        : "PASS".equals(policy.status()) && !incomplete ? "success" : "neutral";
+                gitHubApiClient.createCompletedCheckRun(
+                        installationToken, repoFullName, headSha, conclusion, "Revisión de dependencias", commentBody);
+            }
         } catch (Exception ex) {
             log.warn("Fallo en escaneo de PR {}#{}: {}", repoFullName, prNumber, ex.getClass().getSimpleName());
+            if (fromWebhook) {
+                if (scanCompleted) throw new PublicationFailure(ex);
+                throw new IllegalStateException("El escaneo de PR falló", ex);
+            }
         } finally {
             if (!scanCompleted) {
                 if (reservedMonthly && apiTokenService != null) {
@@ -232,6 +298,12 @@ public class GitHubPullRequestScannerService {
                 }
             }
             sem.release();
+        }
+    }
+
+    static final class PublicationFailure extends IllegalStateException {
+        PublicationFailure(Exception cause) {
+            super("El escaneo terminó pero falló la publicación en GitHub", cause);
         }
     }
 
@@ -264,6 +336,21 @@ public class GitHubPullRequestScannerService {
         }
     }
 
+    public static boolean hasDependencyLockfileChanges(List<String> changedFiles) {
+        if (changedFiles == null) {
+            return false;
+        }
+        for (String rawPath : changedFiles) {
+            if (rawPath == null) continue;
+            String lower = rawPath.trim().toLowerCase().replace("\\", "/");
+            String name = lower.contains("/") ? lower.substring(lower.lastIndexOf('/') + 1) : lower;
+            if (DELTA_LOCKFILES.contains(name) || (name.startsWith("requirements") && name.endsWith(".txt"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static boolean shouldScanChangedFiles(List<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
             return false;
@@ -283,6 +370,12 @@ public class GitHubPullRequestScannerService {
             if (lower.startsWith(".github/workflows/") && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {
                 return true;
             }
+            if (name.equals("dockerfile") || name.startsWith("dockerfile.") || name.endsWith(".dockerfile")
+                    || Set.of("agents.md", "claude.md", ".cursorrules", "copilot-instructions.md",
+                            ".mcp.json", "mcp.json", "settings.json", "settings.local.json").contains(name)
+                    || lower.contains(".cursor/rules/")) {
+                return true;
+            }
         }
         return false;
     }
@@ -291,10 +384,11 @@ public class GitHubPullRequestScannerService {
         if (raw == null) {
             return "";
         }
-        String noCtrl = raw.replaceAll("[\\x00-\\x1f\\x7f]", " ").trim();
+        String noCtrl = raw.replaceAll("[\\p{Cc}\\p{Cf}]", " ").trim();
         String noHtmlComments = noCtrl.replace("<!--", " ").replace("-->", " ").replace("@", "(at)");
         String marker = "OMEGAREDACTMARKER";
-        String redacted = SECRET_VALUE_PATTERN.matcher(noHtmlComments).replaceAll(marker);
+        String redacted = SECRET_VALUE_PATTERN.matcher(noHtmlComments)
+                .replaceAll(marker).replaceAll("(?i)[a-z][a-z0-9+.-]*://\\S+", marker);
         String escaped = MARKDOWN_UNSAFE_PATTERN.matcher(redacted).replaceAll("\\\\$1");
         String restored = escaped.replace(marker, "[REDACTED_SECRET]");
         if (restored.length() > maxLen) {
@@ -326,6 +420,11 @@ public class GitHubPullRequestScannerService {
 
     @SuppressWarnings("unchecked")
     public static String buildPullRequestComment(Map<String, Object> scanResult) {
+        return buildPullRequestComment(scanResult, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    static String buildPullRequestComment(Map<String, Object> scanResult, Map<String, Object> delta) {
         int score = scanResult.get("score") instanceof Number n ? n.intValue() : 0;
         List<Map<String, Object>> findings = scanResult.get("findings") instanceof List<?> list
                 ? (List<Map<String, Object>>) list
@@ -349,6 +448,12 @@ public class GitHubPullRequestScannerService {
             String polThreshold = redactAndSanitizeUntrusted(String.valueOf(rawPolThreshold), 20);
             sb.append("- **Política del tenant:** `").append(polStatus).append("` (umbral `").append(polThreshold).append("`)\n");
         }
+        if (delta != null) {
+            if (delta.get("limitations") instanceof List<?> limitations && !limitations.isEmpty()) {
+                sb.append("- **Cobertura:** Quedaron consultas externas pendientes.\n");
+            }
+            appendDependencyChanges(sb, delta);
+        }
         if (findings.isEmpty()) {
             sb.append("- **Estado:** Sin señales detectadas con las reglas actuales.\n");
         } else {
@@ -370,6 +475,120 @@ public class GitHubPullRequestScannerService {
         }
         sb.append("\n_").append(notice).append("_\n");
         return sb.toString();
+    }
+
+    private static void appendDependencyChanges(StringBuilder sb, Map<String, Object> delta) {
+        sb.append("\n| Cambio | Paquete | Versión anterior | Versión actual | Severidad |\n")
+                .append("|---|---|---|---|---|\n");
+        var findings = deltaRows(delta, "findings");
+        int displayed = 0;
+        for (var change : List.of(Map.entry("added", "Añadido"), Map.entry("updated", "Actualizado"),
+                Map.entry("removed", "Eliminado"))) {
+            List<Map<?, ?>> entries = deltaRows(delta, change.getKey());
+            for (var entry : entries.stream().limit(15).toList()) {
+                sb.append("| ").append(change.getValue()).append(" | ")
+                        .append(redactAndSanitizeUntrusted(field(entry, "ecosystem") + ":" + field(entry, "name"), 160))
+                        .append(" | ").append(redactAndSanitizeUntrusted(field(entry, "previous_version"), 80))
+                        .append(" | ").append(redactAndSanitizeUntrusted(field(entry, "version"), 80))
+                        .append(" | ").append("removed".equals(change.getKey()) ? "—" : dependencySeverity(entry, findings))
+                        .append(" |\n");
+                displayed++;
+            }
+            if (entries.size() > 15) {
+                sb.append("| ").append(change.getValue()).append(" | ")
+                        .append(entries.size() - 15).append(" cambios adicionales | | | |\n");
+            }
+        }
+        if (displayed == 0) {
+            sb.append("| Sin cambios de dependencias | | | | |\n");
+        }
+        sb.append("\n");
+    }
+
+    private static String dependencySeverity(Map<?, ?> dependency, List<Map<?, ?>> findings) {
+        String coordinate = field(dependency, "manifest_path") + ":" + field(dependency, "name");
+        String versioned = coordinate + "@" + field(dependency, "version");
+        for (String severity : List.of("CRITICAL", "HIGH", "MEDIUM", "LOW")) {
+            for (var finding : findings) {
+                String location = field(finding, "location");
+                if (severity.equals(field(finding, "severity"))
+                        && (location.equals(coordinate) || location.equals(versioned))) {
+                    return severity;
+                }
+            }
+        }
+        return "—";
+    }
+
+    private DevPolicyService.PolicyEvaluationResult evaluateDelta(UUID tenantId, Map<String, Object> delta) {
+        var findings = deltaRows(delta, "findings").stream().map(finding -> new DevFindingEntity(
+                tenantId, null, null, "", field(finding, "rule_id"), "static", field(finding, "severity"),
+                "", field(finding, "location"), "", 0)).toList();
+        var dependencies = new ArrayList<DevDependencyEntity>();
+        for (String change : List.of("added", "updated")) {
+            for (var entry : deltaRows(delta, change)) {
+                dependencies.add(new DevDependencyEntity(tenantId, null, null, field(entry, "ecosystem"),
+                        field(entry, "name"), field(entry, "version"), "", field(entry, "manifest_path"), false));
+            }
+        }
+        return devPolicyService.evaluateScan(tenantId, null, findings, dependencies);
+    }
+
+    private static List<Map<?, ?>> deltaRows(Map<String, Object> delta, String key) {
+        List<Map<?, ?>> rows = new ArrayList<>();
+        if (delta.get(key) instanceof List<?> values) {
+            for (Object value : values) {
+                if (value instanceof Map<?, ?> row) rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private static String field(Map<?, ?> row, String key) {
+        return row.get(key) instanceof String value ? value : "";
+    }
+
+    private Map<String, Object> computeDependencyDelta(
+            UUID tenantId, String installationToken, String repoFullName, String baseSha, String headSha, byte[] head) {
+        if (forensicWorkerRestClient == null || !SHA40_PATTERN.matcher(baseSha).matches()) {
+            throw new IllegalArgumentException("No se pudo obtener el snapshot base del PR");
+        }
+        String mergeBase = gitHubApiClient.pullRequestMergeBase(installationToken, repoFullName, baseSha, headSha);
+        byte[] base = gitHubApiClient.downloadTarballBounded(
+                installationToken, repoFullName, mergeBase, MAX_TARBALL_BYTES);
+        if (creditService != null && creditService.enforced()) {
+            return creditService.execute(tenantId, null, com.omega.platform.billing.CreditOperation.REPO_SCAN,
+                    com.omega.platform.billing.CreditOperation.repositoryCredits(head.length),
+                    () -> sendDependencyDeltaToWorker(tenantId, base, head));
+        }
+        return sendDependencyDeltaToWorker(tenantId, base, head);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> sendDependencyDeltaToWorker(UUID tenantId, byte[] base, byte[] head) {
+        var body = new LinkedMultiValueMap<String, Object>();
+        body.add("base_file", archivePart("base.tar.gz", base));
+        body.add("head_file", archivePart("head.tar.gz", head));
+        Map<String, Object> delta = forensicWorkerRestClient.post()
+                .uri("/api/repo/pr-delta")
+                .header("X-Tenant-Id", tenantId.toString())
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(body)
+                .retrieve()
+                .body(Map.class);
+        if (delta == null || !(delta.get("findings") instanceof List<?>)) {
+            throw new IllegalStateException("El worker no devolvió el delta de dependencias");
+        }
+        return delta;
+    }
+
+    private static ByteArrayResource archivePart(String filename, byte[] bytes) {
+        return new ByteArrayResource(bytes) {
+            @Override
+            public String getFilename() {
+                return filename;
+            }
+        };
     }
 
     @SuppressWarnings("unchecked")

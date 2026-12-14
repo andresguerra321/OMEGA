@@ -22,6 +22,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.slf4j.Logger;
@@ -167,12 +168,14 @@ public class GitHubAppIntegrationService {
                 Map.of("accountLogin", entity.getAccountLogin())
         );
 
-        return toView(entity);
+        return toView(entity, null);
     }
 
     @Transactional(readOnly = true)
     public Optional<InstallationView> getInstallationStatus(UUID tenantId) {
-        return installationRepository.findByTenantId(tenantId).map(this::toView);
+        return installationRepository.findByTenantId(tenantId).map(entity ->
+                toView(entity, entity.getSuspendedAt() == null
+                        && gitHubApiClient.installationCanWriteChecks(entity.getInstallationId())));
     }
 
     @Transactional
@@ -217,17 +220,27 @@ public class GitHubAppIntegrationService {
             return false;
         }
 
-        final String safeDeliveryId = deliveryId.trim();
-        CompletableFuture.runAsync(() -> {
-            try {
-                processWebhookPayload(rawBody, safeEvent);
-                deliveryRepository.markProcessed(safeDeliveryId);
-            } catch (Exception ex) {
-                deliveryRepository.markFailed(safeDeliveryId);
-                log.error("Alerta webhook GitHub FAILED ({} / {}): {}", safeDeliveryId, safeEvent, ex.getClass().getSimpleName());
-            }
-        });
+        scheduleDelivery(deliveryId.trim(), rawBody, safeEvent);
         return true;
+    }
+
+    private void scheduleDelivery(String deliveryId, byte[] rawBody, String eventType) {
+        CompletableFuture.completedFuture(null)
+                .thenComposeAsync(ignored -> processWebhookPayload(rawBody, eventType))
+                .whenComplete((ignored, error) -> {
+                    if (error == null) {
+                        deliveryRepository.markProcessed(deliveryId);
+                    } else {
+                        Throwable failure = error instanceof CompletionException ? error.getCause() : error;
+                        if (failure instanceof GitHubPullRequestScannerService.PublicationFailure) {
+                            deliveryRepository.markPublicationFailed(deliveryId);
+                        } else {
+                            deliveryRepository.markFailed(deliveryId);
+                        }
+                        log.error("Entrega GitHub fallida ({} / {}): {}", deliveryId, eventType,
+                                failure.getClass().getSimpleName());
+                    }
+                });
     }
 
     /**
@@ -243,26 +256,19 @@ public class GitHubAppIntegrationService {
             if (!deliveryRepository.tryRecordDelivery(rec.deliveryId(), DELIVERY_RETENTION_HOURS)) {
                 continue;
             }
-            try {
-                byte[] bytes = rec.payloadJson().getBytes(StandardCharsets.UTF_8);
-                processWebhookPayload(bytes, rec.eventType() != null ? rec.eventType() : "");
-                deliveryRepository.markProcessed(rec.deliveryId());
-            } catch (Exception ex) {
-                deliveryRepository.markFailed(rec.deliveryId());
-                log.error("ALERTA reconciliación webhook GitHub FAILED (delivery={}, retry={}): {}",
-                        rec.deliveryId(), rec.retryCount() + 1, ex.getClass().getSimpleName());
-            }
+            scheduleDelivery(rec.deliveryId(), rec.payloadJson().getBytes(StandardCharsets.UTF_8),
+                    rec.eventType() != null ? rec.eventType() : "");
         }
     }
 
     @Transactional
-    public void processWebhookPayload(byte[] rawBody, String eventType) {
+    public CompletableFuture<Void> processWebhookPayload(byte[] rawBody, String eventType) {
         try {
             Map<String, Object> payload = objectMapper.readValue(rawBody, new TypeReference<>() {});
             String action = String.valueOf(payload.getOrDefault("action", ""));
             Object installObj = payload.get("installation");
             if (!(installObj instanceof Map<?, ?> installMap) || !(installMap.get("id") instanceof Number numId)) {
-                return;
+                return CompletableFuture.completedFuture(null);
             }
             long installationId = numId.longValue();
 
@@ -271,8 +277,9 @@ public class GitHubAppIntegrationService {
             } else if ("installation_repositories".equals(eventType)) {
                 handleInstallationRepositoriesEvent(installationId, payload);
             } else if ("pull_request".equals(eventType) && prScannerService != null) {
-                prScannerService.submitPullRequestWebhook(installationId, payload);
+                return prScannerService.submitPullRequestWebhook(installationId, payload);
             }
+            return CompletableFuture.completedFuture(null);
         } catch (Exception ex) {
             log.warn("Error procesando webhook GitHub ({}): {}", eventType, ex.getClass().getSimpleName());
             throw new IllegalStateException("Fallo procesando payload de webhook GitHub", ex);
@@ -361,14 +368,16 @@ public class GitHubAppIntegrationService {
         }
     }
 
-    private InstallationView toView(GitHubAppInstallationEntity e) {
+    private InstallationView toView(GitHubAppInstallationEntity e, Boolean checksPermissionGranted) {
         return new InstallationView(
                 e.getId(),
                 e.getInstallationId(),
                 e.getAccountLogin(),
                 parseRepos(e.getSelectedReposJson()),
                 e.getSuspendedAt(),
-                e.getUpdatedAt()
+                e.getUpdatedAt(),
+                prScannerService != null && prScannerService.checkRunsEnabled(),
+                checksPermissionGranted
         );
     }
 
@@ -381,7 +390,9 @@ public class GitHubAppIntegrationService {
             String accountLogin,
             List<String> selectedRepositories,
             Instant suspendedAt,
-            Instant updatedAt
+            Instant updatedAt,
+            boolean checksEnabled,
+            Boolean checksPermissionGranted
     ) {
     }
 }

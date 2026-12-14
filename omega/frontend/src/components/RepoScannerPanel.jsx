@@ -306,6 +306,13 @@ export function RepoScannerPanel({ authSession }) {
                       <div className="mt-1 text-[11px] text-slate-400">
                         Repositorios: {(ghStatus.selectedRepositories || []).length || 'Según selección en GitHub'}
                       </div>
+                      <p className="mt-2 text-xs text-white/65">
+                        {ghStatus.checksEnabled === false
+                          ? 'Checks desactivados en OMEGA.'
+                          : ghStatus.checksPermissionGranted === true
+                            ? 'Checks habilitados para esta instalación.'
+                            : 'Permiso de escritura en Checks pendiente de verificar.'}
+                      </p>
                     </div>
                     <button
                       type="button"

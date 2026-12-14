@@ -244,3 +244,315 @@ def scan_artifacts_with_owasp(artifacts: list[dict]) -> list[dict]:
                     "source": source,
                 })
     return hits
+
+
+_CODE_EXTENSIONS = (
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".mjs",
+    ".cjs",
+    ".java",
+    ".kt",
+    ".go",
+    ".rb",
+    ".php",
+    ".cs",
+    ".rs",
+)
+
+_SKIPPED_DIR_MARKERS = (
+    "/dist/",
+    "/build/",
+    "/node_modules/",
+    "/target/",
+    "/vendor/",
+    "/coverage/",
+    "/.git/",
+    "/test/",
+    "/tests/",
+    "/__tests__/",
+    "/fixtures/",
+    "/mocks/",
+)
+
+_SAFE_YAML_LOADERS_RE = re.compile(r"\b(?:SafeLoader|CSafeLoader|BaseLoader)\b")
+
+REPO_STATIC_OWASP_RULES: tuple[dict[str, object], ...] = (
+    {
+        "rule_id": "OWASP-A01-PATH-TRAVERSAL-01",
+        "category": "A01:2021 Broken Access Control",
+        "cwe": "CWE-22",
+        "severity": "HIGH",
+        "confidence": 0.86,
+        "title": "Acceso a rutas de archivos con entrada externa sin normalizar (Path Traversal)",
+        "pattern": re.compile(
+            r"(?:\bopen|\bos\.(?:remove|unlink)|\bshutil\.rmtree|\bfs\.(?:readFile|readFileSync|createReadStream|unlink|writeFile|writeFileSync)|\bPaths\.get|\bnew\s+File(?:InputStream|OutputStream|Reader)?)\s*\([^)\n]{0,140}\b(?:req\.(?:query|params|body)|request\.(?:args|form|GET|POST|query_params)|getParameter\s*\()",
+        ),
+        "explanation": (
+            "OWASP A01:2021 (CWE-22): Se pasa entrada controlada por el usuario directamente a una operación de sistema de archivos. "
+            "Corrección: 1) Resuelve la ruta canónica (Path.resolve / realpath). "
+            "2) Verifica que permanezca dentro del directorio base permitido antes de abrir el archivo. "
+            "3) Rechaza nombres con separadores de ruta o secuencias '..'."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A02-WEAK-CRYPTO-01",
+        "category": "A02:2021 Cryptographic Failures",
+        "cwe": "CWE-327",
+        "severity": "MEDIUM",
+        "confidence": 0.88,
+        "title": "Uso de cifrado débil o hash inseguro para credenciales",
+        "pattern": re.compile(
+            r"(?:Cipher\.getInstance\s*\(\s*[\"'](?:DES|DESede|RC4|ARCFOUR|AES/ECB)\b|CryptoJS\.(?:DES|RC4|TripleDES)\.|createCipheriv\s*\(\s*[\"'](?:des|rc4|aes-\d+-ecb)\b|hashlib\.(?:md5|sha1)\s*\([^)\n]{0,90}password|MessageDigest\.getInstance\s*\(\s*[\"'](?:MD5|SHA-1)[\"']\s*\)[^\n]{0,80}password)",
+            re.IGNORECASE,
+        ),
+        "explanation": (
+            "OWASP A02:2021 (CWE-327): Se detectó un algoritmo criptográfico obsoleto (DES/RC4/AES-ECB) o hash rápido (MD5/SHA-1) sobre contraseñas. "
+            "Corrección: 1) Usa AES-256-GCM o ChaCha20-Poly1305 para cifrado autenticado. "
+            "2) Emplea Argon2id, bcrypt o scrypt para derivación/almacenamiento de contraseñas. "
+            "3) Re-emite o migra los valores protegidos con el algoritmo anterior."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A03-SQL-INJECTION-01",
+        "category": "A03:2021 Injection",
+        "cwe": "CWE-89",
+        "severity": "CRITICAL",
+        "confidence": 0.91,
+        "title": "Construcción dinámica de consulta SQL mediante concatenación o interpolación",
+        "pattern": re.compile(
+            r"(?:\b(?:execute|executemany|query|rawQuery|createNativeQuery|createQuery|queryForObject)\s*\(\s*(?:"
+            r"f\"[^\"\n]{0,160}\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"\n]*\{|"
+            r"f'[^'\n]{0,160}\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*\{|"
+            r"`[^`\n]{0,160}\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^`\n]*\$\{|"
+            r"\"[^\"\n]{0,160}\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"\n]*\"\s*(?:\+|%)|"
+            r"'[^'\n]{0,160}\b(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]*'\s*(?:\+|%)"
+            r"))",
+            re.IGNORECASE,
+        ),
+        "explanation": (
+            "OWASP A03:2021 (CWE-89): La sentencia SQL interpola o concatena variables directamente en la cadena de consulta. "
+            "Corrección: 1) Sustituye la concatenación por consultas parametrizadas o PreparedStatement (?, :param, $1). "
+            "2) Valida identificadores dinámicos (columnas/tablas) contra una lista blanca estricta. "
+            "3) Ejecuta pruebas con entradas especiales para confirmar que los parámetros viajan separados del SQL."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A03-CMD-INJECTION-01",
+        "category": "A03:2021 Injection",
+        "cwe": "CWE-78",
+        "severity": "CRITICAL",
+        "confidence": 0.90,
+        "title": "Ejecución de comandos del sistema con shell habilitado o interpolación",
+        "pattern": re.compile(
+            r"(?:subprocess\.(?:run|Popen|call|check_output)\s*\([^)\n]{0,160}shell\s*=\s*True|\bos\.system\s*\(\s*(?:f[\"']|[\"'][^\"'\n]*[\"']\s*\+|[A-Za-z_][\w.]*\s*\))|\b(?:child_process\.)?exec(?:Sync)?\s*\(\s*(?:`[^`\n]*\$\{|[\"'][^\"'\n]*[\"']\s*\+)|Runtime\.getRuntime\(\)\.exec\s*\([^)\n]{0,120}\+)",
+        ),
+        "explanation": (
+            "OWASP A03:2021 (CWE-78): Se invoca un intérprete de comandos del sistema con argumentos construidos dinámicamente. "
+            "Corrección: 1) Reemplaza la llamada por APIs sin shell (subprocess.run([bin, arg], shell=False) o execFile). "
+            "2) Valida los argumentos frente a un patrón estricto permitido y rechaza metacaracteres de shell. "
+            "3) Ejecuta el proceso con privilegios mínimos y timeout explícito."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A03-UNSAFE-EVAL-01",
+        "category": "A03:2021 Injection",
+        "cwe": "CWE-95",
+        "severity": "HIGH",
+        "confidence": 0.89,
+        "title": "Evaluación dinámica de código con datos de entrada externos",
+        "pattern": re.compile(
+            r"\b(?:eval|exec|new\s+Function)\s*\([^)\n]{0,140}\b(?:req\.|request\.|params\b|query\b|body\b|user_input\b|untrusted)",
+        ),
+        "explanation": (
+            "OWASP A03:2021 (CWE-95): Se evalúa dinámicamente una cadena vinculada a entrada externa mediante eval/exec/Function. "
+            "Corrección: 1) Elimina eval/exec y usa json.loads, ast.literal_eval o un parser declarativo seguro. "
+            "2) Mapea operaciones permitidas mediante una tabla cerrada de funciones. "
+            "3) Añade controles de regresión para impedir reintroducir evaluación dinámica."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A05-TLS-VERIFY-DISABLED-01",
+        "category": "A05:2021 Security Misconfiguration",
+        "cwe": "CWE-295",
+        "severity": "HIGH",
+        "confidence": 0.92,
+        "title": "Validación de certificados TLS/SSL deshabilitada explícitamente",
+        "pattern": re.compile(
+            r"(?:\bverify\s*=\s*False\b|\brejectUnauthorized\s*:\s*false\b|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*[\"']?0[\"']?|\bInsecureSkipVerify\s*:\s*true\b|\bTrustAllStrategy\.INSTANCE\b|\bNoopHostnameVerifier\.INSTANCE\b)",
+        ),
+        "explanation": (
+            "OWASP A05:2021 (CWE-295): El cliente HTTP desactiva la validación del certificado TLS, permitiendo interceptación Man-in-the-Middle. "
+            "Corrección: 1) Restaura verify=True / rejectUnauthorized: true en todos los entornos productivos. "
+            "2) Si usas una CA interna, configura el bundle de certificados de confianza (SSL_CERT_FILE / ca). "
+            "3) Impide que banderas de depuración local lleguen a configuración desplegable."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A05-CORS-WILDCARD-01",
+        "category": "A05:2021 Security Misconfiguration",
+        "cwe": "CWE-942",
+        "severity": "MEDIUM",
+        "confidence": 0.80,
+        "title": "Política CORS permisiva con comodín de origen ('*')",
+        "pattern": re.compile(
+            r"(?:Access-Control-Allow-Origin[\"']?\s*[:,]\s*[\"']\*[\"']|\ballow_origins\s*=\s*\[\s*[\"']\*[\"']\s*\]|\ballowedOrigins\s*\(\s*[\"']\*[\"']\s*\)|\ballowedOriginPatterns\s*\(\s*[\"']\*[\"']\s*\))",
+        ),
+        "explanation": (
+            "OWASP A05:2021 (CWE-942): La política CORS expone respuestas a cualquier origen mediante '*'. "
+            "Corrección: 1) Declara una lista explícita de dominios confiables por entorno. "
+            "2) Nunca combines orígenes abiertos o reflejados con credenciales/cookies (allowCredentials). "
+            "3) Limita los métodos y cabeceras permitidas al mínimo requerido por la API."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A07-JWT-NONE-ALG-01",
+        "category": "A07:2021 Identification and Authentication Failures",
+        "cwe": "CWE-347",
+        "severity": "CRITICAL",
+        "confidence": 0.94,
+        "title": "Verificación de firma JWT desactivada o algoritmo 'none' habilitado",
+        "pattern": re.compile(
+            r"(?:verify_signature[\"']?\s*:\s*(?:False|false)|\balgorithms\s*[:=]\s*\[[^\]]{0,80}[\"']none[\"']|\bjwt\.decode\s*\([^)\n]{0,140}\bverify\s*=\s*False\b)",
+            re.IGNORECASE,
+        ),
+        "explanation": (
+            "OWASP A07:2021 (CWE-347): El decodificador JWT omite la validación criptográfica de la firma o acepta el algoritmo 'none'. "
+            "Corrección: 1) Exige validación estricta de firma (verify_signature=True) y especifica algoritmos fuertes fijos (ej. RS256/ES256/HS256). "
+            "2) Valida los claims obligatorios iss, aud y exp en cada solicitud. "
+            "3) Rechaza tokens cuyo encabezado alg no coincida con la llave configurada en servidor."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A08-INSECURE-DESERIALIZATION-01",
+        "category": "A08:2021 Software and Data Integrity Failures",
+        "cwe": "CWE-502",
+        "severity": "HIGH",
+        "confidence": 0.89,
+        "title": "Deserialización insegura de objetos o YAML sin cargador restringido",
+        "pattern": re.compile(
+            r"(?:\b(?:pickle|cPickle|marshal|dill)\.loads?\s*\(|\byaml\.(?:unsafe_load|full_load|load)\s*\(|\bnew\s+ObjectInputStream\s*\(|\bunserialize\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE))",
+        ),
+        "explanation": (
+            "OWASP A08:2021 (CWE-502): Se deserializan estructuras binarias o YAML capaces de instanciar objetos arbitrarios y ejecutar código. "
+            "Corrección: 1) Sustituye pickle/ObjectInputStream/yaml.load por formatos de datos puros (JSON) o yaml.safe_load. "
+            "2) Valida el esquema estricto de entrada antes de procesar el objeto. "
+            "3) Si el formato binario es inevitable, exige firma HMAC verificada previa y filtro estricto de clases permitidas."
+        ),
+    },
+    {
+        "rule_id": "OWASP-A10-SSRF-SINK-01",
+        "category": "A10:2021 Server-Side Request Forgery",
+        "cwe": "CWE-918",
+        "severity": "HIGH",
+        "confidence": 0.85,
+        "title": "Solicitud HTTP saliente construida directamente con parámetros del cliente (SSRF)",
+        "pattern": re.compile(
+            r"(?:\b(?:requests|httpx|axios)\.(?:get|post|put|delete|request|head)\s*\(|\bfetch\s*\(|\burllib\.request\.urlopen\s*\()\s*(?:req\.(?:query|params|body)|request\.(?:args|form|GET|POST|query_params|json))",
+        ),
+        "explanation": (
+            "OWASP A10:2021 (CWE-918): El servidor realiza una petición HTTP hacia una URL recibida directamente desde la solicitud del usuario. "
+            "Corrección: 1) Valida el esquema (solo https) y compara el host contra una lista blanca de dominios permitidos. "
+            "2) Resuelve el DNS y bloquea rangos privados, loopback, link-local y metadata cloud (169.254.169.254) en cada salto de redirección. "
+            "3) Desactiva redirecciones automáticas o revalida el destino en cada salto."
+        ),
+    },
+)
+
+OWASP_RULE_METADATA: dict[str, dict[str, str]] = {
+    str(item["rule_id"]): {
+        "title": str(item["title"]),
+        "category": str(item["category"]),
+        "cwe": str(item["cwe"]),
+        "severity": str(item["severity"]),
+    }
+    for item in REPO_STATIC_OWASP_RULES
+}
+
+
+def _is_scannable_source_file(rel_path: str) -> bool:
+    norm = "/" + rel_path.replace("\\", "/").lstrip("/")
+    lower = norm.lower()
+    if lower.endswith((".min.js", ".bundle.js", ".d.ts")):
+        return False
+    if not lower.endswith(_CODE_EXTENSIONS):
+        return False
+    if any(marker in lower for marker in _SKIPPED_DIR_MARKERS):
+        return False
+    base = lower.rsplit("/", 1)[-1]
+    if (
+        base.startswith("test_")
+        or base.endswith(("_test.py", "_test.go", "test.java", "tests.java"))
+        or ".test." in base
+        or ".spec." in base
+    ):
+        return False
+    return True
+
+
+def _is_comment_line(stripped: str) -> bool:
+    return (
+        not stripped
+        or stripped.startswith("#")
+        or stripped.startswith("//")
+        or stripped.startswith("/*")
+        or stripped.startswith("*")
+        or stripped.startswith("<!--")
+    )
+
+
+def scan_repo_source_with_owasp(rel_path: str, text: str) -> list[dict[str, object]]:
+    """Analiza estáticamente código fuente del repositorio con reglas OWASP Top 10:2021 sin ejecutar nada."""
+    if not _is_scannable_source_file(rel_path):
+        return []
+
+    clean_path = rel_path.replace("\\", "/")
+    results: list[dict[str, object]] = []
+    seen_rules_in_file: set[tuple[str, int]] = set()
+
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        if len(raw_line) > 2000:
+            continue
+        stripped = raw_line.strip()
+        if _is_comment_line(stripped):
+            continue
+
+        for rule in REPO_STATIC_OWASP_RULES:
+            rule_id = str(rule["rule_id"])
+            pattern = rule["pattern"]
+            assert isinstance(pattern, re.Pattern)
+            match = pattern.search(raw_line)
+            if not match:
+                continue
+
+            if (
+                rule_id == "OWASP-A08-INSECURE-DESERIALIZATION-01"
+                and "yaml.load" in match.group(0)
+                and _SAFE_YAML_LOADERS_RE.search(raw_line)
+            ):
+                continue
+
+            key = (rule_id, line_no)
+            if key in seen_rules_in_file:
+                continue
+            seen_rules_in_file.add(key)
+
+            snippet = stripped[:200]
+            results.append(
+                {
+                    "rule_id": rule_id,
+                    "severity": str(rule["severity"]),
+                    "confidence": float(rule["confidence"]),
+                    "title": str(rule["title"]),
+                    "category": str(rule["category"]),
+                    "cwe": str(rule["cwe"]),
+                    "evidence": snippet,
+                    "location": f"{clean_path}:{line_no}",
+                    "explanation": str(rule["explanation"]),
+                }
+            )
+
+    return results

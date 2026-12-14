@@ -27,10 +27,79 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.client.MockClientHttpRequest;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.util.ReflectionTestUtils;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class GitHubPullRequestScannerTest {
+    @Test
+    void evaluatesDependencyDeltaWithTenantPolicyAndPublishesOnlyOptedInChecks() throws Exception {
+        var builder = RestClient.builder().baseUrl("http://worker:8000");
+        var server = MockRestServiceServer.bindTo(builder).build();
+        ObjectProvider<RestClient> workerProvider = mock(ObjectProvider.class);
+        when(workerProvider.getIfAvailable()).thenReturn(builder.build());
+        var installations = mock(GitHubAppInstallationRepository.class);
+        var api = mock(GitHubApiClient.class);
+        var policies = new DevPolicyService(mock(com.omega.platform.repository.DevPolicyRepository.class),
+                null, null, new com.fasterxml.jackson.databind.ObjectMapper());
+        UUID tenant = UUID.randomUUID();
+        when(installations.findByInstallationId(42L)).thenReturn(Optional.of(
+                new GitHubAppInstallationEntity(UUID.randomUUID(), tenant, 42L, "acme", "[]",
+                        UUID.randomUUID(), Instant.now())));
+        when(api.createInstallationAccessToken(42L)).thenReturn("token");
+        when(api.listPullRequestFiles("token", "acme/app", 1)).thenReturn(List.of("package-lock.json"));
+        when(api.listPullRequestFiles("token", "acme/app", 2)).thenReturn(List.of("README.md"));
+        when(api.downloadTarballBounded(eq("token"), eq("acme/app"), anyString(), anyInt()))
+                .thenAnswer(call -> call.getArgument(2, String.class).getBytes(StandardCharsets.UTF_8));
+        var scanner = new GitHubPullRequestScannerService(
+                installations, api, workerProvider, mock(ObjectProvider.class), null, true, 20);
+        ReflectionTestUtils.setField(scanner, "devPolicyService", policies);
+        ReflectionTestUtils.setField(scanner, "checkRunsFeatureEnabled", true);
+        String base = "a".repeat(40);
+        String firstHead = "b".repeat(40);
+        String fixedHead = "c".repeat(40);
+        String mergeBase = "d".repeat(40);
+        when(api.pullRequestMergeBase(eq("token"), eq("acme/app"), eq(base), anyString())).thenReturn(mergeBase);
+        server.expect(requestTo("http://worker:8000/api/repo/pr-delta"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Tenant-Id", tenant.toString()))
+                .andExpect(request -> {
+                    String body = ((MockClientHttpRequest) request).getBodyAsString();
+                    assertTrue(body.contains("name=\"base_file\"; filename=\"base.tar.gz\""));
+                    assertTrue(body.contains("name=\"head_file\"; filename=\"head.tar.gz\""));
+                    assertTrue(body.contains(mergeBase));
+                    assertTrue(body.contains(firstHead));
+                })
+                .andRespond(withSuccess("""
+                        {"score":25,"added":[{"ecosystem":"npm","name":"example-widget","version":"1.2.3"}],
+                        "findings":[{"severity":"HIGH","rule_id":"NPM-POSTINSTALL-EXEC-01",
+                        "location":"package-lock.json:example-widget","evidence":"private fixture content"}]}
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(org.springframework.test.web.client.ExpectedCount.twice(),
+                requestTo("http://worker:8000/api/repo/pr-delta"))
+                .andRespond(withSuccess("{\"score\":0,\"findings\":[]}", MediaType.APPLICATION_JSON));
+        when(api.installationCanWriteChecks(42L)).thenReturn(true, true, false);
+        for (String head : List.of(firstHead, fixedHead, fixedHead)) {
+            var payload = Map.<String, Object>of("action", "synchronize",
+                    "repository", Map.of("full_name", "acme/app"),
+                    "pull_request", Map.of("number", 1, "author_association", "OWNER",
+                            "base", Map.of("sha", base), "head", Map.of("sha", head)));
+            scanner.submitPullRequestWebhook(42L, payload).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        scanner.executePullRequestScan(42L, "acme/app", 2, fixedHead, base, "OWNER");
+        verify(api, never()).upsertPullRequestComment(eq("token"), eq("acme/app"), eq(2), anyString(), anyString());
+        var comments = ArgumentCaptor.forClass(String.class);
+        verify(api, times(3)).upsertPullRequestComment(eq("token"), eq("acme/app"), eq(1),
+                eq(GitHubPullRequestScannerService.PR_COMMENT_MARKER), comments.capture());
+        assertTrue(comments.getAllValues().getFirst().contains("example\\-widget"));
+        assertFalse(comments.getAllValues().getFirst().contains("private fixture content"));
+        verify(api).createCompletedCheckRun(eq("token"), eq("acme/app"), eq(firstHead), eq("failure"),
+                anyString(), anyString());
+        verify(api).createCompletedCheckRun(eq("token"), eq("acme/app"), eq(fixedHead), eq("success"),
+                anyString(), anyString());
+        server.verify();
+    }
+
     @Test
     void sendsTarballToWorkerAsMultipartWithoutReactiveDependencies() {
         var builder = RestClient.builder().baseUrl("http://worker:8000");

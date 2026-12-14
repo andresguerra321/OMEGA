@@ -252,6 +252,15 @@ public class PilotOpsService {
         int projectsCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_projects WHERE tenant_id = ?", tenantId);
         int tokensCount = queryInt("SELECT COUNT(*) FROM omega_rag.api_tokens WHERE tenant_id = ? AND revoked_at IS NULL", tenantId);
         int scansCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_scans WHERE tenant_id = ?", tenantId);
+        Map<String, Object> channelUsage = jdbc.queryForMap(
+                """
+                SELECT COUNT(*) FILTER (WHERE source = 'CLI') AS cli,
+                       COUNT(*) FILTER (WHERE source = 'GITHUB_ACTION') AS actions,
+                       COUNT(DISTINCT triggered_by) AS actors
+                FROM omega_rag.dev_scans
+                WHERE tenant_id = ? AND created_at >= NOW() - INTERVAL '30 days'
+                """,
+                tenantId);
         int suppressionsCount = queryInt("SELECT COUNT(*) FROM omega_rag.dev_suppressions WHERE tenant_id = ?", tenantId);
         int resolvedEventsCount = queryInt(
                 "SELECT COUNT(*) FROM omega_rag.product_telemetry_events WHERE tenant_id = ? AND event_name = 'DEV_FINDING_RESOLVED'",
@@ -310,7 +319,10 @@ public class PilotOpsService {
                         "projectsCount", projectsCount,
                         "activeApiTokens", tokensCount,
                         "scansCount", scansCount,
-                        "mitigatedFindings", totalMitigations
+                        "mitigatedFindings", totalMitigations,
+                        "cliScans30Days", ((Number) channelUsage.get("cli")).intValue(),
+                        "actionScans30Days", ((Number) channelUsage.get("actions")).intValue(),
+                        "scanActors30Days", ((Number) channelUsage.get("actors")).intValue()
                 )
         );
     }

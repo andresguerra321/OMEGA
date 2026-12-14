@@ -22,6 +22,7 @@ import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -49,6 +50,29 @@ public interface GitHubApiClient {
             String bodyMarkdown
     );
 
+    /**
+     * Opt-in de Check Runs: solo es verdadero si la instalación concedió explícitamente {@code checks: write}
+     * en GitHub. Por defecto (y ante cualquier error) la App permanece en solo lectura.
+     */
+    default boolean installationCanWriteChecks(long installationId) {
+        return false;
+    }
+
+    default String pullRequestMergeBase(String installationToken, String repoFullName, String baseSha, String headSha) {
+        return baseSha;
+    }
+
+    default void createCompletedCheckRun(
+            String installationToken,
+            String repoFullName,
+            String headSha,
+            String conclusion,
+            String title,
+            String summaryMarkdown
+    ) {
+        throw new UnsupportedOperationException("Check Runs no soportados por este cliente");
+    }
+
     @Component
     class DefaultGitHubApiClient implements GitHubApiClient {
 
@@ -57,6 +81,7 @@ public interface GitHubApiClient {
         private final String expectedBotLogin;
         private final RestClient restClient = RestClient.builder()
                 .baseUrl("https://api.github.com")
+                .requestFactory(apiRequestFactory())
                 .defaultHeader(HttpHeaders.ACCEPT, "application/vnd.github+json")
                 .defaultHeader("X-GitHub-Api-Version", "2022-11-28")
                 .defaultHeader(HttpHeaders.USER_AGENT, "OMEGA-Security-Platform/2.0.9")
@@ -65,6 +90,13 @@ public interface GitHubApiClient {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
+
+        private static JdkClientHttpRequestFactory apiRequestFactory() {
+            var factory = new JdkClientHttpRequestFactory(
+                    HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+            factory.setReadTimeout(Duration.ofSeconds(15));
+            return factory;
+        }
 
         public DefaultGitHubApiClient(
                 @Value("${OMEGA_GITHUB_APP_ID:}") String appId,
@@ -138,25 +170,43 @@ public interface GitHubApiClient {
         @Override
         @SuppressWarnings("unchecked")
         public List<String> listPullRequestFiles(String installationToken, String repoFullName, int prNumber) {
-            List<Map<String, Object>> files = restClient.get()
-                    .uri(repositoryPath(repoFullName) + "/pulls/{pr}/files?per_page=100", prNumber)
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
-                    .retrieve()
-                    .body(List.class);
-            if (files == null) {
-                return List.of();
-            }
-            List<String> names = new ArrayList<>(files.size());
-            for (Map<String, Object> item : files) {
-                if (item.get("filename") instanceof String fn) {
-                    names.add(fn);
+            List<String> names = new ArrayList<>();
+            for (int page = 1; page <= 30; page++) {
+                String path = repositoryPath(repoFullName) + "/pulls/{pr}/files?per_page=100";
+                List<Map<String, Object>> files = restClient.get()
+                        .uri(page == 1 ? path : path + "&page=" + page, prNumber)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                        .retrieve()
+                        .body(List.class);
+                if (files == null) break;
+                for (Map<String, Object> item : files) {
+                    if (item.get("filename") instanceof String fn) names.add(fn);
+                    if (item.get("previous_filename") instanceof String fn) names.add(fn);
                 }
+                if (files.size() < 100) break;
             }
             return names;
         }
 
         private static final java.util.regex.Pattern SAFE_REF_SHA_PATTERN =
                 java.util.regex.Pattern.compile("^[0-9a-fA-F]{40}$");
+
+        @Override
+        public String pullRequestMergeBase(String installationToken, String repoFullName, String baseSha, String headSha) {
+            if (!SAFE_REF_SHA_PATTERN.matcher(baseSha).matches() || !SAFE_REF_SHA_PATTERN.matcher(headSha).matches()) {
+                throw new IllegalArgumentException("SHA inválido para comparar el PR");
+            }
+            Map<?, ?> comparison = restClient.get()
+                    .uri(repositoryPath(repoFullName) + "/compare/{base}...{head}?per_page=1", baseSha, headSha)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                    .retrieve()
+                    .body(Map.class);
+            if (comparison != null && comparison.get("merge_base_commit") instanceof Map<?, ?> commit
+                    && commit.get("sha") instanceof String sha && SAFE_REF_SHA_PATTERN.matcher(sha).matches()) {
+                return sha;
+            }
+            throw new IllegalStateException("GitHub no devolvió el ancestro común del PR");
+        }
 
         @Override
         public byte[] downloadTarballBounded(
@@ -227,14 +277,16 @@ public interface GitHubApiClient {
             if (expectedBotLogin.isBlank()) {
                 throw new IllegalStateException("OMEGA_GITHUB_APP_BOT_LOGIN no configurado; filtro de comentario falla cerrado");
             }
-            List<Map<String, Object>> comments = restClient.get()
-                    .uri(repositoryPath(repoFullName) + "/issues/{pr}/comments?per_page=100", prNumber)
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
-                    .retrieve()
-                    .body(List.class);
-
             Long existingId = null;
-            if (comments != null) {
+            String commentsPath = repositoryPath(repoFullName) + "/issues/{pr}/comments";
+            for (int page = 1; existingId == null; page++) {
+                String query = page == 1 ? "?per_page=100" : "?per_page=100&page=" + page;
+                List<Map<String, Object>> comments = restClient.get()
+                        .uri(commentsPath + query, prNumber)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                        .retrieve()
+                        .body(List.class);
+                if (comments == null) break;
                 for (Map<String, Object> c : comments) {
                     if (c.get("body") instanceof String b && b.contains(marker) && c.get("id") instanceof Number n) {
                         String authorLogin = c.get("user") instanceof Map<?, ?> u && u.get("login") instanceof String l
@@ -247,6 +299,7 @@ public interface GitHubApiClient {
                         break;
                     }
                 }
+                if (comments.size() < 100) break;
             }
 
             if (existingId != null) {
@@ -259,12 +312,80 @@ public interface GitHubApiClient {
                         .toBodilessEntity();
             } else {
                 restClient.post()
-                        .uri(repositoryPath(repoFullName) + "/issues/{pr}/comments", prNumber)
+                        .uri(commentsPath, prNumber)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .body(Map.of("body", bodyMarkdown))
                         .retrieve()
                         .toBodilessEntity();
+            }
+        }
+
+        @Override
+        public boolean installationCanWriteChecks(long installationId) {
+            if (appId.isBlank() || appPrivateKeyPem.isBlank()) {
+                return false;
+            }
+            try {
+                String appJwt = buildShortLivedAppJwt(appId, parsePkcs8PrivateKey(appPrivateKeyPem));
+                Map<?, ?> body = restClient.get()
+                        .uri("/app/installations/{id}", installationId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + appJwt)
+                        .retrieve()
+                        .body(Map.class);
+                return body != null
+                        && body.get("permissions") instanceof Map<?, ?> perms
+                        && "write".equalsIgnoreCase(String.valueOf(perms.get("checks")));
+            } catch (RuntimeException ex) {
+                return false;
+            }
+        }
+
+        @Override
+        public void createCompletedCheckRun(
+                String installationToken,
+                String repoFullName,
+                String headSha,
+                String conclusion,
+                String title,
+                String summaryMarkdown
+        ) {
+            if (headSha == null || !SAFE_REF_SHA_PATTERN.matcher(headSha).matches()) {
+                throw new IllegalArgumentException("headSha inválido para Check Run");
+            }
+            if (!Set.of("success", "failure", "neutral").contains(conclusion)) {
+                throw new IllegalArgumentException("Conclusión de Check Run no permitida");
+            }
+            String safeSummary = summaryMarkdown == null ? "" : summaryMarkdown;
+            if (safeSummary.length() > 60_000) {
+                safeSummary = safeSummary.substring(0, 59_990) + "...";
+            }
+            String name = "OMEGA · Revisión de dependencias";
+            String path = repositoryPath(repoFullName);
+            Map<?, ?> existing = restClient.get()
+                    .uri(path + "/commits/{sha}/check-runs?check_name={name}&app_id={appId}",
+                            headSha, name, appId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                    .retrieve()
+                    .body(Map.class);
+            Map<String, Object> output = Map.of(
+                    "title", title == null ? "OMEGA" : title.substring(0, Math.min(title.length(), 200)),
+                    "summary", safeSummary);
+            if (existing != null && existing.get("check_runs") instanceof List<?> runs
+                    && !runs.isEmpty() && runs.getFirst() instanceof Map<?, ?> run
+                    && run.get("id") instanceof Number id) {
+                restClient.patch().uri(path + "/check-runs/{id}", id.longValue())
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("status", "completed", "conclusion", conclusion, "output", output))
+                        .retrieve().toBodilessEntity();
+            } else {
+                restClient.post().uri(path + "/check-runs")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + installationToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("name", name, "head_sha", headSha, "status", "completed",
+                                "conclusion", conclusion, "output", output))
+                        .retrieve().toBodilessEntity();
             }
         }
 
