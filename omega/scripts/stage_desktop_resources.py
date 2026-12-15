@@ -76,10 +76,11 @@ def stage(source: Path, destination: Path, with_images: bool = False) -> Path:
         subprocess.run(['docker', 'compose', '-p', 'omega-package', '-f',
                         str(target / 'docker-compose.yml'), 'build', 'forensic-worker', 'backend-java'],
                        check=True, env=env)
-        subprocess.run(['docker', 'pull', 'pgvector/pgvector:pg16'], check=True)
+        pgvector_image = 'pgvector/pgvector@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30'
+        subprocess.run(['docker', 'pull', pgvector_image], check=True)
         subprocess.run(['docker', 'save', '--output', str(target / 'desktop-images.tar'),
                         'omega-forensic-worker:latest', 'omega-backend-java:latest',
-                        'pgvector/pgvector:pg16'], check=True)
+                        pgvector_image], check=True)
         (target / 'desktop-release.json').write_text(
             json.dumps({'release_id': release_id, 'commit': os.environ.get('GITHUB_SHA')}), encoding='utf-8')
     return target

@@ -171,39 +171,41 @@ class SecurityAuditWave3HardeningTest {
     // -------------------------------------------------------------------------
     @Test
     void prodValidatorRejectsDefaultOrShortJwtSecretAndInsecureCookie() {
+        String strongDbPass = "strong-prod-db-pass-2026!";
+        String strongInternalToken = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1";
+
         OmegaProperties defaultSecretProps = buildMinimalProps(
                 "omega-dev-local-only-hmac-sha256-secret-key-2026-change-in-prod");
-        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(defaultSecretProps, true).validate())
+        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
+                defaultSecretProps, true, strongDbPass, strongInternalToken).validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("OMEGA_JWT_SECRET");
 
         OmegaProperties shortSecretProps = buildMinimalProps("short-secret-123");
-        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(shortSecretProps, true).validate())
+        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
+                shortSecretProps, true, strongDbPass, strongInternalToken).validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("OMEGA_JWT_SECRET");
 
         OmegaProperties strongSecretProps = buildMinimalProps(
                 "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
-        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(strongSecretProps, false).validate())
+        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
+                strongSecretProps, false, strongDbPass, strongInternalToken).validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("OMEGA_COOKIE_SECURE");
 
-        assertThatCode(() -> new ProductionSecurityStartupValidator(strongSecretProps, true).validate())
-                .doesNotThrowAnyException();
-
-        String strongInternalToken = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1";
         assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
                 strongSecretProps, true, "omega_" + "dev_secret", strongInternalToken).validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("POSTGRES_PASSWORD");
 
         assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
-                strongSecretProps, true, "strong-prod-db-pass-2026!", "short-token").validate())
+                strongSecretProps, true, strongDbPass, "short-token").validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("INTERNAL_SERVICE_TOKEN");
 
         assertThatCode(() -> new ProductionSecurityStartupValidator(
-                strongSecretProps, true, "strong-prod-db-pass-2026!", strongInternalToken).validate())
+                strongSecretProps, true, strongDbPass, strongInternalToken).validate())
                 .doesNotThrowAnyException();
     }
 
