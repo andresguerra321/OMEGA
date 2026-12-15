@@ -1,0 +1,11 @@
+# Perfil exclusivamente para desarrollo local (--spring.profiles.active=dev).
+# Nunca se carga por defecto ni en producción; el perfil base (application.yml)
+# exige OMEGA_JWT_SECRET, POSTGRES_PASSWORD e INTERNAL_SERVICE_TOKEN explícitos.
+spring:
+  datasource:
+    password: ${POSTGRES_PASSWORD:omega_dev_secret}
+
+omega:
+  security:
+    jwt-secret: ${OMEGA_JWT_SECRET:${JWT_SECRET:omega-dev-local-only-hmac-sha256-secret-key-2026-change-in-prod}}
+    internal-service-token: ${INTERNAL_SERVICE_TOKEN:omega-dev-internal-service-token-change-in-prod}

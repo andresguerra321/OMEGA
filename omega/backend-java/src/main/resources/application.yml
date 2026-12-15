@@ -4,7 +4,7 @@ spring:
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/omega_cti?currentSchema=omega_rag,public}
     username: ${POSTGRES_USER:omega_admin}
-    password: ${POSTGRES_PASSWORD:omega_dev_secret}
+    password: ${POSTGRES_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 16
@@ -79,12 +79,12 @@ omega:
       chat-model: ${OMEGA_OLLAMA_CHAT_MODEL:qwen2.5:14b}
       vision-model: ${OMEGA_OLLAMA_VISION_MODEL:qwen2.5vl:7b}
   security:
-    jwt-secret: ${OMEGA_JWT_SECRET:${JWT_SECRET:omega-dev-local-only-hmac-sha256-secret-key-2026-change-in-prod}}
+    jwt-secret: ${OMEGA_JWT_SECRET:${JWT_SECRET:}}
     jwt-expiration-seconds: ${OMEGA_JWT_EXPIRATION_SECONDS:604800}
     jwt-issuer: omega-rag-core
     allow-tenant-self-registration: ${OMEGA_ALLOW_TENANT_SELF_REGISTRATION:true}
     bootstrap-secret: ${OMEGA_BOOTSTRAP_SECRET:}
-    internal-service-token: ${INTERNAL_SERVICE_TOKEN:omega-dev-internal-service-token-change-in-prod}
+    internal-service-token: ${INTERNAL_SERVICE_TOKEN:}
     session-cookie-name: ${OMEGA_SESSION_COOKIE_NAME:omega_session}
     session-cookie-secure: ${OMEGA_COOKIE_SECURE:false}
     cors-allowed-origins: ${OMEGA_CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,http://tauri.localhost,https://tauri.localhost,tauri://localhost}

@@ -48,15 +48,6 @@ public class ProductionSecurityStartupValidator implements InitializingBean {
                 : internalServiceToken;
     }
 
-    public ProductionSecurityStartupValidator(OmegaProperties properties, boolean cookieSecure) {
-        this(
-                properties,
-                cookieSecure,
-                "prod-configured-db-credential-placeholder",
-                "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
-        );
-    }
-
     @Override
     public void afterPropertiesSet() {
         validate();

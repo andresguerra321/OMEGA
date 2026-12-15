@@ -46,7 +46,7 @@ class DesktopPackageTest(unittest.TestCase):
                 self.assertFalse((target / 'backend-java' / '.env').exists())
                 self.assertFalse((target / 'backend-java' / 'jdk-17').exists())
                 calls = [call.args[0] for call in docker.call_args_list]
-                self.assertTrue(any(call[1] == 'save' and 'pgvector/pgvector:pg16' in call for call in calls))
+                self.assertTrue(any(call[1] == 'save' and any(arg.startswith('pgvector/pgvector@sha256:') for arg in call) for call in calls))
                 self.assertFalse(any('up' in call for call in calls))
                 target = stage(source, root / 'bundle', with_images=True)
                 self.assertEqual(first_release, json.loads((target / 'desktop-release.json').read_text())['release_id'])
