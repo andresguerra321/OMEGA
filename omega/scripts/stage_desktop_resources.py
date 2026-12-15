@@ -66,7 +66,12 @@ def stage(source: Path, destination: Path, with_images: bool = False) -> Path:
             shutil.copy2(archive, target / archive.name)
             shutil.copy2(manifest, target / manifest.name)
             return target
-        env = {**os.environ, 'INTERNAL_SERVICE_TOKEN': secrets.token_hex(32)}
+        env = {
+            **os.environ,
+            'INTERNAL_SERVICE_TOKEN': secrets.token_hex(32),
+            'OMEGA_JWT_SECRET': secrets.token_hex(32),
+            'POSTGRES_PASSWORD': secrets.token_hex(24),
+        }
         # Build on the packaging machine; end users do not need Maven, pip or a source build.
         subprocess.run(['docker', 'compose', '-p', 'omega-package', '-f',
                         str(target / 'docker-compose.yml'), 'build', 'forensic-worker', 'backend-java'],

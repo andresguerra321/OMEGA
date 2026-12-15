@@ -1,0 +1,22 @@
+Copyright (c) 2026 OMEGA Security (Andrés Guerra). All Rights Reserved.
+
+PROPRIETARY SOFTWARE LICENSE
+
+This software, its source code, compiled binaries, documentation, rule sets,
+and associated assets ("Software") are proprietary and confidential to OMEGA
+Security.
+
+No permission is granted to copy, modify, redistribute, sublicense, reverse
+engineer, decompile, or use this Software for commercial or production
+purposes without an explicit written license agreement from OMEGA Security.
+
+Inspection of source code in a public repository, if enabled, is permitted
+solely for security auditing, evaluation, and verification of published
+release artifacts (SHA-256 manifests, detached Ed25519 signatures, and
+Sigstore/SLSA provenance attestations).
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+For licensing inquiries, contact the repository owner via GitHub.

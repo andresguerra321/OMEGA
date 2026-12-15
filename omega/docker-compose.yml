@@ -13,7 +13,7 @@ services:
         required: false
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-omega_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omega_dev_secret}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define una contrasena segura para PostgreSQL}
       POSTGRES_DB: ${POSTGRES_DB:-omega_cti}
     expose:
       - "5432"
@@ -49,7 +49,7 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER:-omega_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omega_dev_secret}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define una contrasena segura para PostgreSQL}
       POSTGRES_DB: ${POSTGRES_DB:-omega_cti}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Define un secreto efimero en RAM para iniciar los servicios}
       OMEGA_REQUIRE_HMAC: "true"
@@ -108,8 +108,8 @@ services:
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-omega_cti}?currentSchema=omega_rag,public
       POSTGRES_USER: ${POSTGRES_USER:-omega_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omega_dev_secret}
-      OMEGA_JWT_SECRET: ${OMEGA_JWT_SECRET:-omega-dev-local-only-hmac-sha256-secret-key-2026-change-in-prod}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define una contrasena segura para PostgreSQL}
+      OMEGA_JWT_SECRET: ${OMEGA_JWT_SECRET:?Define un secreto JWT aleatorio de al menos 32 bytes}
       OMEGA_COOKIE_SECURE: ${OMEGA_COOKIE_SECURE:-false}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Define un secreto efimero en RAM para iniciar los servicios}
       OMEGA_REQUIRE_HMAC: "true"
@@ -192,7 +192,7 @@ services:
     labels: *omega-labels
     restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-5173}:8080"
+      - "${FRONTEND_BIND_HOST:-127.0.0.1}:${FRONTEND_PORT:-5173}:8080"
     networks:
       - omega-public
     depends_on:
@@ -202,7 +202,7 @@ services:
   # 5. Router Multi-Proveedor LLM Opcional (OmniRoute: fallback/cuotas/auto-routing en http://127.0.0.1:20128/dashboard)
   omniroute:
     profiles: ["omniroute"]
-    image: ghcr.io/diegosouzapw/omniroute:latest
+    image: ghcr.io/diegosouzapw/omniroute@sha256:49675091d722dc993440120133e42c4317ef99a478eeb974b50f9d3c75b466cd
     container_name: omega_omniroute
     labels: *omega-labels
     restart: unless-stopped
