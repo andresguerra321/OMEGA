@@ -1,10 +1,10 @@
-![OMEGA v2.0 — Visualización de Marca](docs/assets/omega-v2-release-banner.jpg)
+![OMEGA v2.3.1 — Visualización de Marca](docs/assets/omega-v2-release-banner.jpg)
 
-# OMEGA v2.0 — Plataforma Defensiva Anti-Spyware, Forense Móvil y CTI Soberano
+# OMEGA v2.3.1 — Plataforma Defensiva de Seguridad, Código y Evidencia Verificable
 
-Plataforma defensiva de inteligencia de amenazas cibernéticas (CTI) asistida por RAG híbrido, trazabilidad verificable, verificación forense de indicadores (MVT / YARA / `sysdiagnose` iOS / USB Android-iOS) en memoria volátil, escudo diario Anti-Infostealer nativo en Rust y capa comercial SaaS multi-tenant con política estricta de **Zero-Retention** sobre archivos originales.
+Plataforma defensiva multi-perfil (**General**, **Developer** y **Legal**) con política estricta de **Zero-Retention** sobre archivos originales, trazabilidad verificable por citas exactas y sello criptográfico `SHA-256`, verificación forense de dispositivos y enlaces en memoria volátil, sensor nativo en **Rust** (`omega-sensor`) y cliente de escritorio nativo **Tauri v2**.
 
-> **Novedades en v2.0.0:** Cliente de escritorio nativo **Tauri v2** (~3.5 MiB) + sensor residente en **Rust** (`omega-sensor`, 256 KB) con auto-orquestación Docker en modo `SELF_HOSTED` y soporte `CLOUD_MANAGED` HTTPS; soporte completo de `sysdiagnose` `.tar.gz`, Android Accesibilidad/MDM y feeds CTI firmados **Ed25519**; migración Flyway `V8` (flota de dispositivos, planes `PERSONAL`/`PRO`/`ENTERPRISE`, cuotas de IA con **Ollama soberano ilimitado** y alertas fuera de banda Webhook/Telegram); separación de UX **Modo Escudo** vs. **Modo Laboratorio** e índice local privado de PDFs originales en Tauri.
+> **Novedades en v2.3.1:** Cliente nativo **Tauri v2** (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.deb`/`.AppImage`) con enrutamiento `CLOUD_MANAGED` *fail-closed* y auto-orquestación Docker `SELF_HOSTED`; esquema PostgreSQL gestionado por **39 migraciones Flyway (`V1`–`V39`)**; perfiles especializados **Developer** (OWASP Top 10:2021, Agent/MCP Guard, PR Dependency Delta, CLI `@omega-security/cli`, demo en 1 clic) y **Legal** (Desk Security en RAM, Conflictos v2 + Muralla Ética + constancias SHA-256, Matriz Hechos–Pruebas, Dossier v3 verificable offline); motor de IA **BYOK** (Groq, Ollama soberano local, Gemini, OpenRouter, OmniRoute u OpenAI opcional) y custodia S3 opcional con MinIO (`omega-vault`).
 
 ---
 
@@ -12,8 +12,8 @@ Plataforma defensiva de inteligencia de amenazas cibernéticas (CTI) asistida po
 
 ```text
 omega/
-├── docker-compose.yml               # Orquestación de 3 contenedores (postgres, forensic-worker, backend-java) y redes omega-public / omega-private
-├── .env.example                     # Plantilla de variables (Postgres, JWT, INTERNAL_SERVICE_TOKEN, OpenAI, CTI)
+├── docker-compose.yml               # Orquestación endurecida (postgres, forensic-worker, backend-java, frontend y perfil opcional omniroute)
+├── .env.example                     # Plantilla de variables (Postgres, JWT, INTERNAL_SERVICE_TOKEN, Groq/Ollama/BYOK, MinIO, CTI)
 ├── .gitignore                       # Exclusiones de secretos (.env), binarios, dist/ y target/
 ├── backend-java/                    # Núcleo transaccional, RAG Zero-Retention, CTI STIX 2.1 y seguridad (Java 21 + Spring Boot 3.3.5)
 │   ├── Dockerfile                   # Multi-stage Maven (Java 21) + JRE 21 non-root + Tesseract OCR (eng/spa)
@@ -28,13 +28,11 @@ omega/
 │       │   ├── service/             # AuthService, ExpedienteService y AuditLogService (cadena SHA-256)
 │       │   ├── ingest/              # Pipeline Zero-Retention (PDFBox AST, SHA-256 en RAM, Tess4J OCR, chunking)
 │       │   ├── cti/                 # StixCatalogService (bootstrap/ingesta STIX 2.1)
-│       │   ├── rag/                 # EmbeddingProvider (OpenAI), RagAnswerGenerator y HybridRagQueryService
+│       │   ├── rag/                 # EmbeddingProvider (BYOK: Groq, Ollama soberano, OpenAI, OmniRoute, Custom), RagAnswerGenerator y HybridRagQueryService
 │       │   ├── integration/forensic/# ArchiveSecurityValidator y ForensicBridgeService hacia omega/api/
 │       │   └── web/                 # API REST /api/v1/* (auth, expedientes, documents, query, cti, forensics, audit-logs)
 │       └── resources/db/migration/
-│           ├── V1__init_omega_rag_schema.sql         # Esquema omega_rag + pgvector(1536) HNSW + multi-tenancy
-│           ├── V2__audit_logs_and_hybrid_search.sql  # tsvector GIN híbrido y tabla audit_logs encadenada por SHA-256
-│           └── V3__stix_ioc_catalog.sql              # Tablas campaigns e ioc_indicators para catálogo STIX 2.1
+│           └── V1..V39__*.sql       # 39 migraciones Flyway en omega_rag (pgvector HNSW, auditoría SHA-256, STIX 2.1, multi-perfil, SaaS/créditos, Developer D1–D7, Legal L1–L5)
 ├── api/                             # Worker forense stateless en FastAPI (aislado en red omega-private)
 │   ├── Dockerfile                   # Python 3.11 no-root (UID 10002) + yara-python + iphone-backup-decrypt
 │   ├── main.py                      # API forense interna protegida por middleware X-Internal-Service-Token
@@ -59,7 +57,7 @@ omega/
 │   └── guion_demo.md                # Guión de demostración en vivo (5 minutos)
 ├── frontend/                        # Cliente Web & Desktop (React 19 + Vite 8 + Tailwind v4 + Three.js + Tauri v2)
 │   ├── Dockerfile                   # Multi-stage Node 22-alpine + Nginx unprivileged
-│   ├── nginx.conf                   # Proxy /api/ -> http://omega-api:8000/api/ (alias de forensic-worker)
+│   ├── nginx.conf                   # Proxy /api/ -> http://backend-java:8080/api/ (gateway único)
 │   ├── src-tauri/                   # App nativa de escritorio Tauri v2 + Sensor Rust sidecar (omega-sensor)
 │   └── src/
 │       ├── App.jsx                  # Navegación espacial, estado global y conmutador Simple | Técnico
@@ -81,7 +79,7 @@ OMEGA opera mediante **3 contenedores endurecidos** segregados en dos redes (`om
 | :--- | :--- | :--- | :--- |
 | **`backend-java`** (Java 21 / Spring Boot 3.3.5) | `omega_backend_java` | `omega-public` (`:8080`) + `omega-private` | Núcleo transaccional, JWT stateless (`HS256`), aislamiento multi-tenant, RBAC, ACL por expediente, ingesta PDF Zero-Retention en `tmpfs` `/tmp/omega_ingest` (`512m`, `noexec,nosuid,nodev`), OCR Tess4J, RAG híbrido HNSW+tsvector, STIX 2.1, cadena SHA-256 `audit_logs` y puente autenticado hacia el worker forense. |
 | **`forensic-worker`** (FastAPI / Python 3.11) | `omega_forensic_worker` | Solo `omega-private` (*sin puertos públicos*) | Microservicio forense stateless en RAM (triage paralelo MVT, YARA, iOS crypto `:memory:`, correlación temporal y verificación pasiva de enlaces). Rechaza peticiones sin `X-Internal-Service-Token` válido. |
-| **`postgres`** (`pgvector/pgvector:pg16`) | `omega_postgres` | Solo `omega-private` (*sin puertos públicos*) | Persistencia aislada en esquema `omega_rag` gestionado por Flyway (`V1`–`V3`). |
+| **`postgres`** (`pgvector/pgvector:pg16`) | `omega_postgres` | Solo `omega-private` (*sin puertos públicos*) | Persistencia aislada en esquema `omega_rag` gestionado por **39 migraciones Flyway (`V1`–`V39`)**. |
 
 ### Estado del Núcleo Java (`omega/backend-java`)
 
@@ -131,35 +129,39 @@ Estudio comparativo de ablación realizado mediante **RAGAS** sobre `10` casos (
 
 ## 5. Puesta en Marcha Rápida
 
-### Ejecución directa en Windows (`.exe`)
-Para usar la aplicación de escritorio directamente sin ejecutar Vite manualmente:
-1. Tener [Docker Desktop](https://www.docker.com/) iniciado (OMEGA orquesta automáticamente los contenedores la primera vez).
-2. Descargar desde **[GitHub Releases (`v2.0.9`)](https://github.com/andresguerra321/OMEGA/releases/tag/v2.0.9)** o compilar localmente en `omega/frontend/src-tauri/target/release/bundle/`:
-   * **Instalador Windows (NSIS):** `OMEGA Security_2.0.9_x64-setup.exe`
-   * **Instalador Windows (MSI):** `OMEGA Security_2.0.9_x64_es-ES.msi`
-   * **TODO:** verificar y publicar artefactos independientes para macOS / Linux si se habilitan en el release actual.
+### Ejecución directa en escritorio (Tauri v2)
+Para usar la aplicación nativa de escritorio directamente sin ejecutar Vite manualmente:
+1. Tener [Docker Desktop](https://www.docker.com/) iniciado en modo `SELF_HOSTED` (OMEGA orquesta automáticamente los contenedores la primera vez) o configurar `OMEGA_BACKEND_URL=https://...` para `CLOUD_MANAGED`.
+2. Descargar desde **[GitHub Releases (`v2.3.1`)](https://github.com/andresguerra321/OMEGA/releases/tag/v2.3.1)** o compilar localmente en `omega/frontend/src-tauri/target/release/bundle/`:
+   * **Windows:** `OMEGA.Security_2.3.1_x64-setup.exe` (NSIS) o `OMEGA.Security_2.3.1_x64_es-ES.msi` (MSI)
+   * **macOS (Apple Silicon):** `OMEGA.Security_2.3.1_aarch64.dmg`
+   * **Linux:** `OMEGA.Security_2.3.1_amd64.deb` o `OMEGA.Security_2.3.1_amd64.AppImage`
+   * Verificar `SHA256SUMS.txt`, firma `SHA256SUMS.txt.sig` y procedencia SLSA con `gh attestation verify` (ver [SECURITY.md](SECURITY.md)).
 3. En la pantalla de acceso haz clic en **Crear cuenta** para registrar tu usuario administrador inicial y su organización (`Espacio personal` incluido; contraseña mínima de `12` caracteres), o inicia sesión si ya tienes cuenta. *(El antiguo acceso demo con credenciales fijas fue retirado por endurecimiento de seguridad).*
 
 ### Docker Compose (modo servidor / desarrollo)
 
 ### Requisitos previos
 * [Docker Desktop](https://www.docker.com/) activo con soporte Linux containers / Compose v2.
-* Clave `OPENAI_API_KEY` para embeddings (`text-embedding-3-small`, 1536 dims) y síntesis RAG.
+* Un proveedor de IA **BYOK** configurado en `omega/.env` o desde **Ajustes → Motor de IA** (por ejemplo **Groq**, **Ollama soberano local** sin API key, **OmniRoute**, **Gemini**, **OpenRouter** u **OpenAI** opcional).
 
 ### Pasos de ejecución
 1. **Configurar variables de entorno:**
    ```powershell
    copy omega\.env.example omega\.env
    ```
-   Edita `omega/.env` definiendo un `OMEGA_JWT_SECRET` y `INTERNAL_SERVICE_TOKEN` aleatorios de al menos 32 bytes, las credenciales de PostgreSQL y tu `OPENAI_API_KEY`:
+   Edita `omega/.env` definiendo credenciales únicas (Compose exige `POSTGRES_PASSWORD`, `OMEGA_JWT_SECRET` e `INTERNAL_SERVICE_TOKEN` sin valores por defecto inseguros), tu proveedor de IA y almacenamiento opcional (`noop` por defecto para Zero-Retention, o `minio`):
    ```env
    POSTGRES_USER=omega_admin
-   POSTGRES_PASSWORD=tu_password_seguro
+   POSTGRES_PASSWORD=reemplazar_por_password_seguro
    POSTGRES_DB=omega_cti
    OMEGA_JWT_SECRET=reemplazar_por_secreto_criptografico_minimo_32_bytes
    INTERNAL_SERVICE_TOKEN=reemplazar_por_token_interno_aleatorio_32_bytes
-   OPENAI_API_KEY=sk_tu_clave_aqui
+   GROQ_API_KEY=gsk_tu_clave_aqui
+   GROQ_MODEL=openai/gpt-oss-120b
+   OMEGA_STORAGE_PROVIDER=noop
    ```
+   Revisa [omega/.env.example](omega/.env.example) para opciones de Ollama local (`CUSTOM_LLM_*`), MinIO (`OMEGA_MINIO_*`), SMTP, GitHub App, Google OIDC y Mercado Pago.
 
 2. **Construir y levantar el ecosistema endurecido:**
    ```powershell
@@ -168,20 +170,23 @@ Para usar la aplicación de escritorio directamente sin ejecutar Vite manualment
    ```
 
 3. **Puntos de acceso y aislamiento:**
-   * **API Principal Backend Java (`backend-java`):** [http://localhost:8080/actuator/health](http://localhost:8080/actuator/health) (`/api/v1/auth/*`, `/api/v1/expedientes/*`, `/api/v1/forensics/*`, `/api/v1/cti/*`, `/api/v1/audit-logs/*`).
+   * **Interfaz Web (`frontend`):** [http://127.0.0.1:5173](http://127.0.0.1:5173) (vinculado a `127.0.0.1` por defecto; configurable con `FRONTEND_BIND_HOST`).
+   * **API Principal Backend Java (`backend-java`):** [http://127.0.0.1:8080/actuator/health](http://127.0.0.1:8080/actuator/health) (`/api/v1/auth/*`, `/api/v1/expedientes/*`, `/api/v1/legal/*`, `/api/v1/repo/*`, `/api/v1/forensics/*`, `/api/v1/cti/*`, `/api/v1/audit-logs/*`).
    * **Worker Forense (`forensic-worker`):** aislado exclusivamente en `omega-private` (`internal: true`, `http://forensic-worker:8000`, sin puertos hacia el host y autenticado mediante `X-Internal-Service-Token`).
    * **PostgreSQL 16 + `pgvector`:** aislado exclusivamente en `omega-private` (`postgres:5432`, sin exposición pública).
 
-Para ejecutar el cliente frontend o la aplicación de escritorio Electron en desarrollo local, revisa [omega/frontend/README.md](omega/frontend/README.md).
+Para ejecutar el cliente frontend o la aplicación de escritorio **Tauri v2** en desarrollo local, revisa [omega/frontend/README.md](omega/frontend/README.md).
 
 ---
 
 ## 6. Documentación Adicional
 
 * [Arquitectura y estado del Backend Java (`omega/backend-java`)](omega/backend-java/README.md)
-* [Sistema de diseño visual y WebGL (`DESIGN.md`)](DESIGN.md)
 * [Especificación de producto (`PRODUCT.md`)](PRODUCT.md)
-* [Guía del cliente Frontend y Electron (`omega/frontend/README.md`)](omega/frontend/README.md)
+* [Guía del cliente Frontend y Tauri v2 (`omega/frontend/README.md`)](omega/frontend/README.md)
+* [Registro de cambios (`CHANGELOG.md`)](CHANGELOG.md)
+* [Política de seguridad y reporte de vulnerabilidades (`SECURITY.md`)](SECURITY.md)
+* [Licencia (`LICENSE`)](LICENSE)
 * **Documentación académica (`omega/docs/`):**
   * [Matriz de Trazabilidad Técnica (RF1–RF8 / RNF1–RNF8)](omega/docs/matriz_trazabilidad.md)
   * [Declaración de Blindaje Ético y Salvaguardas](omega/docs/declaracion_etica.md)

@@ -190,6 +190,21 @@ class SecurityAuditWave3HardeningTest {
 
         assertThatCode(() -> new ProductionSecurityStartupValidator(strongSecretProps, true).validate())
                 .doesNotThrowAnyException();
+
+        String strongInternalToken = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1";
+        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
+                strongSecretProps, true, "omega_" + "dev_secret", strongInternalToken).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("POSTGRES_PASSWORD");
+
+        assertThatThrownBy(() -> new ProductionSecurityStartupValidator(
+                strongSecretProps, true, "strong-prod-db-pass-2026!", "short-token").validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INTERNAL_SERVICE_TOKEN");
+
+        assertThatCode(() -> new ProductionSecurityStartupValidator(
+                strongSecretProps, true, "strong-prod-db-pass-2026!", strongInternalToken).validate())
+                .doesNotThrowAnyException();
     }
 
     private record MapRow(String deliveryId, String payloadJson) {}

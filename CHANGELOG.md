@@ -1,18 +1,47 @@
-![OMEGA v2.0.6 — Visualización de Marca](docs/assets/omega-v2-release-banner.jpg)
+![OMEGA v2.3.1 — Visualización de Marca](docs/assets/omega-v2-release-banner.jpg)
 
 # Changelog — OMEGA
 
 Todas las entregas relevantes de arquitectura, seguridad y calidad verificada del proyecto se registran aquí siguiendo versionado semántico.
 
-## [2.3.0] — En preparación
+## [2.3.1] - 2026-12-14
 
-### Seguridad de Código
+### Endurecimiento QA de Escritorio, Cloud Managed y Resiliencia
+- **Enrutamiento Cloud Managed *fail-closed*:** validación WHATWG libre de panics en Rust (`tauri::Url::parse`) y JavaScript (`new URL`) para `OMEGA_BACKEND_URL`; ante orígenes inválidos bloquea solicitudes salientes (cero fugas a `127.0.0.1:8080`) y **Reintentar** nunca inicia Docker local.
+- **Timeouts end-to-end reales:** `AbortController` en `apiFetch` y `fetchApiHealth` cubriendo preflight CSRF, cabeceras y lectura completa de cuerpo (`json`, `text`, `blob`), además de salida garantizada de la pantalla de arranque con el origen real configurado.
+- **Docker y respaldos acotados:** límites de tiempo por proceso en `docker_bootstrap.rs` incluyendo `pg_dump` previo a actualizaciones con limpieza de archivos parciales.
+- **Recuperación multi-organización y Legal:** campo de organización explícito en recuperación y rechazo `HTTP 400` ante correos ambiguos sin `tenantSlug`; distinción visible entre `200` sin conflictos vs. `429`/`503` en `LegalConflictBanner`; aviso de precarga parcial y alineación de DTOs de la Matriz Hechos–Pruebas en el Demo Legal 1-clic.
+- [Notas de release](.github/release-notes/v2.3.1.md).
 
-- Auditoría estática de workflows de GitHub Actions, Dockerfiles, código fuente y configuraciones de agentes de IA y MCP.
-- Revisión de dependencias por pull request con comentario saneado y Check Run opcional según la política del equipo.
-- Verificación puntual con `omega check`, plantilla de pre-commit y ejemplo de CI con SARIF.
+## [2.3.0] - 2026-12-14
 
-[Notas de la versión en preparación](.github/release-notes/v2.3.0.md).
+### Seguridad de Código (Developer D1–D7) y Seguridad Jurídica (Legal L1–L5)
+- **Developer (D1–D7):** auditoría estática OWASP Top 10:2021, GitHub Actions y Dockerfiles; **Agent & MCP Guard** (`.cursorrules`, `CLAUDE.md`, `AGENTS.md`, configuraciones MCP); PR Dependency Delta en 10 ecosistemas con Check Runs opt-in; CLI `@omega-security/cli` (`check --offline`, `remediate`, `notify`, `--git-history`, SARIF 2.1.0) y **Modo Demo 1-clic** con ZIP vulnerable sintético.
+- **Legal (L1–L5, migraciones hasta `V39`):** pestaña *Seguridad del Expediente*; módulo *Seguridad del Despacho* en RAM Zero-Retention; cierre de ficha del caso; *Conflictos v2* con partes adicionales, *Muralla Ética* y constancias SHA-256 descargables sin nombres en claro; *Matriz Hechos–Pruebas*; exportación `omega-dossier-v3` verificable offline con `omega verify-dossier` y **Modo Demo 1-clic**.
+- [Notas de release](.github/release-notes/v2.3.0.md).
+
+## [2.2.0] - 2026-12-03
+
+### Facturación Comercial, Informes Profesionales y Correos Transaccionales (`V26`–`V29`)
+- Pasarela comercial de membresías y créditos integrada con **Mercado Pago** (planes General, Pro y Enterprise, webhooks firmados y confirmación explícita de créditos).
+- Informes ejecutivos descargables en PDF (`ReportPdf`) con snapshots auditables, historial unificado de análisis, comparación de escaneos y pestaña de observaciones jurídicas.
+- Rediseño de plantilla de correos transaccionales (`OmegaEmailTemplate`) compatible con modo claro/oscuro y refinamiento visual del Home.
+- [Notas de release](.github/release-notes/v2.2.0.md).
+
+## [2.1.0] - 2026-11-28
+
+### Sistema Multi-Perfil, Bóveda S3 MinIO y Remediación de Auditoría Olas 1–3 (`V21`–`V25`)
+- Separación de perfiles **`GENERAL`**, **`DEVELOPER`** (escáner de repositorios, OSV, SARIF 2.1.0, GitHub App) y **`LEGAL`** (expedientes con citas por página, abstención determinista `INSUFFICIENT_EVIDENCE`, línea de tiempo y cuotas atómicas en PostgreSQL).
+- Soporte opcional de bóveda cifrada S3-compatible (**MinIO `omega-vault`**) manteniendo **Zero-Retention** en RAM por defecto.
+- Remediación completa de auditoría de seguridad (Olas 1 a 3): rate-limiting persistente en PostgreSQL, protección anti-fuerza bruta `SELECT ... FOR UPDATE`, anti-replay de webhooks, firma HMAC sincronizada Java↔Python y endurecimiento CI/CD.
+- [Notas de release](.github/release-notes/v2.1.0.md).
+
+## [2.0.8] - 2026-11-20
+
+### Configuración Inicial Obligatoria, Copiloto Contextual y Sensor Windows
+- Primer inicio guiado obligatorio en 3 pasos (bienvenida, conexión real de Groq y activación verificada de 2FA con códigos de respaldo).
+- Copiloto con contexto de seguimiento y contrato corregido entre el sensor nativo Rust y el analizador (las capturas incompletas se clasifican como `INCOMPLETE`, nunca como falso `CLEAN`).
+- [Notas de release](.github/release-notes/v2.0.8.md).
 
 ## [2.0.7] - 2026-11-19
 
