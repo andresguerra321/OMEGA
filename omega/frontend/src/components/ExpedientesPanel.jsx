@@ -170,18 +170,24 @@ export function ExpedientesPanel({ authSession, onOpenAssistant }) {
         legalApi.addParty(demo.id, { partyRole: 'OTHER', displayName: 'Fiduciaria Demo Andina S.A.' }),
         (async () => {
           const fact = await legalApi.createFact(demo.id, {
-            title: 'Incumplimiento de cláusula de canon comercial (Demo)',
-            factDate: '2026-02-15',
+            factOrder: 1,
+            statement: 'Incumplimiento de cláusula de canon comercial (Demo): hecho ficticio precargado para probar la Matriz Hechos-Pruebas y sus brechas probatorias.',
+            eventDate: '2026-02-15',
+            disputed: true,
             status: 'DISPUTED',
-            notes: 'Hecho ficticio precargado para probar la Matriz Hechos-Pruebas y sus brechas probatorias.',
           });
           const evidence = await legalApi.createEvidence(demo.id, {
-            label: 'Contrato comercial de arrendamiento · Cláusula 8 (Demo)',
-            kind: 'DOCUMENTO',
-            notes: 'Referencia sintética de prueba documental.',
+            title: 'Contrato comercial de arrendamiento · Cláusula 8 (Demo)',
+            evidenceType: 'DOCUMENTO_PRIVADO',
+            pageRef: 'Pág. 8',
+            authenticityNote: 'Referencia sintética de prueba documental.',
           });
           if (fact?.id && evidence?.id) {
-            await legalApi.linkFactEvidence(demo.id, { factId: fact.id, evidenceId: evidence.id, strength: 'DIRECT' });
+            await legalApi.linkFactEvidence(demo.id, {
+              factId: fact.id,
+              evidenceId: evidence.id,
+              relationNote: 'Soporte documental directo de la cláusula de canon comercial.',
+            });
           }
         })(),
       ]);
